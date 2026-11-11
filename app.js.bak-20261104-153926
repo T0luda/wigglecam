@@ -1,0 +1,780 @@
+const ESP_BASE_URL = 'http://192.168.4.1';
+const W = 1440, H = 1080; // Plné HD rozlišení (4:3) pro křišťálově ostrý náhled i export!
+const REF_CAM = 1;        // Fotka 2 (index 1) je náš referenční snímek pro výběr bodu!
+
+const state = {
+  connectedToEsp: false,
+  battery_voltage: 3.98,
+  battery_percent: 84,
+  is_charging: false,
+  total_shots: 0,
+  rawFrames: [], // 4 surová HD plátna (1440x1080)
+  shotsHistory: [],
+  mode: 'play',
+  pivotPoint: { x: 720, y: 530 }, // Vybraný bod na Fotce 2 (v HD souřadnicích)
+  rawMatchedPoints: [{x:720,y:530}, {x:720,y:530}, {x:720,y:530}, {x:720,y:530}],
+  warpedMatchedPoints: [{x:720,y:530}, {x:720,y:530}, {x:720,y:530}, {x:720,y:530}],
+  finalShifts: [{dx:0,dy:0}, {dx:0,dy:0}, {dx:0,dy:0}, {dx:0,dy:0}],
+  symmetricAnchor: { x: 720, y: 530 },
+  stepDxEstimate: 0,
+  keystoneStrength: 1.0, // 100 %
+  lensK1: -0.06,         // -6 % korekce soudkovitosti
+  showBlueprint: false,
+  autoCrop: true,
+  safeBlueBox: { x: 130, y: 95, w: 1180, h: 890 },
+  loopMode: 'boomerang',
+  fps: 11,
+  canvasZoom: 1.0,
+  currentFrameIdx: 1,
+  seqPos: 0,
+  lastTick: 0,
+  cachedFirmwareBlob: null,
+  cachedFirmwareName: null
+};
+
+const mainCanvas = document.getElementById('mainCanvas');
+const mainCtx = mainCanvas.getContext('2d', { alpha: false });
+const loupeContainer = document.getElementById('loupeContainer');
+const loupeCanvas = document.getElementById('loupeCanvas');
+const loupeCtx = loupeCanvas.getContext('2d');
+const pivotMarker = document.getElementById('pivotMarker');
+
+// Pomocné HD plátno pro jednoprůchodový render (žádné dvojité rozmazávání!)
+const stageCanvas = document.createElement('canvas'); stageCanvas.width = W; stageCanvas.height = H;
+const stageCtx = stageCanvas.getContext('2d', { alpha: false });
+
+// 1. NELINEÁRNÍ 11BODOVÁ LUT TABULKA BATERIE
+function voltageToPercentLUT(v) {
+  const lut = [[4.20,100],[4.06,90],[3.98,80],[3.92,70],[3.85,60],[3.80,50],[3.74,40],[3.68,30],[3.62,20],[3.55,10],[3.35,0]];
+  if (v >= lut[0][0]) return 100; if (v <= lut[lut.length - 1][0]) return 0;
+  for (let i = 0; i < lut.length - 1; i++) {
+    const [vH, pH] = lut[i], [vL, pL] = lut[i + 1];
+    if (v <= vH && v >= vL) return Math.round(pL + ((v - vL) / (vH - vL)) * (pH - pL));
+  }
+  return 0;
+}
+function updateBatteryUI() {
+  const pct = state.battery_percent, pill = document.getElementById('batPill');
+  document.getElementById('batIcon').textContent = state.is_charging ? '⚡' : (pct <= 10 ? '🪫' : '🔋');
+  document.getElementById('batPercentText').textContent = pct + ' %';
+  document.getElementById('batVoltText').textContent = '(' + state.battery_voltage.toFixed(2) + 'V)';
+  pill.className = 'pill ' + (pct <= 10 ? 'bat-crit' : (pct <= 20 ? 'bat-warn' : 'bat-ok'));
+}
+
+// ==========================================================================
+// 2. EXAKTNÍ PÁR LICHOBĚŽNÍKOVÝCH ROVNIC W_i(x,y) A W_i^-1(u,v) V HD (1440x1080)
+// Symetrické úhly kamer (-1.5, -0.5, +0.5, +1.5) -> jedou na obě strany!
+// ==========================================================================
+function getCamTheta(camIdx) {
+  return (camIdx - 1.5) * 0.052 * state.keystoneStrength;
+}
+
+function forwardWarpPoint(x, y, camIdx) {
+  const cx = W / 2, cy = H / 2;
+  const theta = getCamTheta(camIdx);
+  const k1 = state.lensK1;
+  const nx = (x - cx) / cx;
+  const ny = (y - cy) / cy;
+  const denom = 1 + 0.28 * theta * nx;
+  const nu = Math.abs(denom) > 0.001 ? (nx / denom) : nx;
+  const scaleY = 1 + theta * nu + k1 * (nu * nu);
+  const nv = ny * scaleY;
+  return { u: cx + cx * nu, v: cy + cy * nv };
+}
+
+function inverseWarpPoint(u, v, camIdx) {
+  const cx = W / 2, cy = H / 2;
+  const theta = getCamTheta(camIdx);
+  const k1 = state.lensK1;
+  const nu = (u - cx) / cx;
+  const nv = (v - cy) / cy;
+  const denom = 1 - 0.28 * theta * nu;
+  const nx = Math.abs(denom) > 0.001 ? (nu / denom) : nu;
+  const scaleY = 1 + theta * nu + k1 * (nu * nu);
+  const ny = Math.abs(scaleY) > 0.001 ? (nv / scaleY) : nv;
+  return { x: cx + cx * nx, y: cy + cy * ny };
+}
+
+// Přepočet symetrických posunů kolem středu kamerového pole (mezi Fotkou 2 a 3)
+function recomputeSymmetricShiftsAndCrop() {
+  if (state.rawFrames.length < 4) return;
+  let sumX = 0, sumY = 0;
+  for (let cam = 0; cam < 4; cam++) {
+    const rp = state.rawMatchedPoints[cam];
+    const wp = forwardWarpPoint(rp.x, rp.y, cam);
+    state.warpedMatchedPoints[cam] = { x: wp.u, y: wp.v };
+    sumX += wp.u; sumY += wp.v;
+  }
+  // Symetrická kotva = těžiště všech 4 kamer (posun jde symetricky doleva i doprava!)
+  state.symmetricAnchor = { x: sumX / 4, y: sumY / 4 };
+
+  for (let cam = 0; cam < 4; cam++) {
+    state.finalShifts[cam] = {
+      dx: state.symmetricAnchor.x - state.warpedMatchedPoints[cam].x,
+      dy: state.symmetricAnchor.y - state.warpedMatchedPoints[cam].y
+    };
+  }
+
+  // Výpočet maximálního čistého modrého výřezu (safeBlueBox)
+  let minX = 0, maxX = W, minY = 0, maxY = H;
+  for (let cam = 0; cam < 4; cam++) {
+    const sh = state.finalShifts[cam];
+    const cTL = forwardWarpPoint(0, 0, cam), cTR = forwardWarpPoint(W, 0, cam);
+    const cBR = forwardWarpPoint(W, H, cam), cBL = forwardWarpPoint(0, H, cam);
+    const lE = Math.max(cTL.u, cBL.u) + sh.dx, rE = Math.min(cTR.u, cBR.u) + sh.dx;
+    const tE = Math.max(cTL.v, cTR.v) + sh.dy, bE = Math.min(cBL.v, cBR.v) + sh.dy;
+    if (lE > minX) minX = lE; if (rE < maxX) maxX = rE;
+    if (tE > minY) minY = tE; if (bE < maxY) maxY = bE;
+  }
+  const pad = 16;
+  const bx = Math.min(280, Math.max(12, Math.ceil(minX + pad)));
+  const by = Math.min(210, Math.max(12, Math.ceil(minY + pad)));
+  const bw = Math.max(640, Math.floor(maxX - pad) - bx);
+  const bh = Math.max(480, Math.floor(maxY - pad) - by);
+  state.safeBlueBox = { x: bx, y: by, w: bw, h: bh };
+
+  updateAlignmentLog();
+  updatePivotMarkerPosition();
+}
+
+function updateAlignmentLog() {
+  const lines = state.rawMatchedPoints.map((rp, i) => {
+    const wp = state.warpedMatchedPoints[i], sh = state.finalShifts[i];
+    const tag = (i === REF_CAM) ? ' (REFERENČNÍ FOTKA 2 🎯)' : '';
+    return 'Fotka ' + (i+1) + tag + ': Bod [' + Math.round(rp.x) + ',' + Math.round(rp.y) + '] -> Po W_' + (i+1) + ' [' + wp.x.toFixed(1) + ',' + wp.y.toFixed(1) + '] -> Symetrický posun [' + (sh.dx >= 0 ? '+' : '') + sh.dx.toFixed(1) + 'px, ' + sh.dy.toFixed(1) + 'px]';
+  });
+  document.getElementById('alignmentMatrixLog').textContent = lines.join('\n');
+}
+
+// ==========================================================================
+// 3. SYMETRICKÉ HLEDÁNÍ ČERVENÉHO BODU ZE 2. FOTKY (DOLEVA K FOTCE 1, DOPRAVA K 3 A 4)
+// ==========================================================================
+function findRedPointFromFrame2(pivX, pivY) {
+  if (state.rawFrames.length < 4) return;
+  state.pivotPoint = { x: Math.round(pivX), y: Math.round(pivY) };
+  state.rawMatchedPoints[REF_CAM] = { x: state.pivotPoint.x, y: state.pivotPoint.y };
+
+  const PATCH = 32;
+  const imgs = state.rawFrames.map((c) => c.getContext('2d').getImageData(0, 0, W, H).data);
+  const imgRef = imgs[REF_CAM]; // Fotka 2
+
+  // KROK A: Odhad kroku rozteče (dX) od Fotky 2 (Kam1 = -1*dX, Kam3 = +1*dX, Kam4 = +2*dX)
+  let bestStepScore = Infinity, estStepX = 0;
+  for (let stepX = -75; stepX <= 75; stepX += 1.5) {
+    let sad = 0, cnt = 0;
+    for (let cam = 0; cam < 4; cam++) {
+      if (cam === REF_CAM) continue;
+      const rel = cam - REF_CAM; // -1 pro Kam1, +1 pro Kam3, +2 pro Kam4
+      const sx = Math.round(rel * stepX);
+      for (let py = -24; py <= 24; py += 6) {
+        const y0 = state.pivotPoint.y + py;
+        if (y0 < 0 || y0 >= H) continue;
+        for (let px = -24; px <= 24; px += 6) {
+          const x0 = state.pivotPoint.x + px, xI = x0 + sx;
+          if (x0 < 0 || x0 >= W || xI < 0 || xI >= W) continue;
+          const i0 = (y0 * W + x0) * 4, iI = (y0 * W + xI) * 4;
+          sad += Math.abs(imgRef[i0] - imgs[cam][iI]) + Math.abs(imgRef[i0+1] - imgs[cam][iI+1]) + Math.abs(imgRef[i0+2] - imgs[cam][iI+2]);
+          cnt++;
+        }
+      }
+    }
+    if (cnt > 0 && (sad / cnt) < bestStepScore) { bestStepScore = sad / cnt; estStepX = stepX; }
+  }
+  state.stepDxEstimate = estStepX;
+  document.getElementById('manualStepSlider').value = estStepX;
+  document.getElementById('stepDxLabel').textContent = estStepX.toFixed(1) + ' px';
+
+  // KROK B: Přesné 2D dohledání na Fotce 1 (-1*dX), Fotce 3 (+1*dX) a Fotce 4 (+2*dX)
+  for (let cam = 0; cam < 4; cam++) {
+    if (cam === REF_CAM) continue;
+    const rel = cam - REF_CAM;
+    const expectedX = Math.round(state.pivotPoint.x + rel * estStepX);
+    const expectedY = state.pivotPoint.y;
+    const imgI = imgs[cam];
+
+    let bestSAD = Infinity, bestX = expectedX, bestY = expectedY;
+    for (let dy = -32; dy <= 32; dy += 4) {
+      for (let dx = -40; dx <= 40; dx += 4) {
+        const candX = expectedX + dx, candY = expectedY + dy;
+        let sad = 0, cnt = 0;
+        for (let py = -PATCH; py <= PATCH; py += 4) {
+          const y0 = state.pivotPoint.y + py, yI = candY + py;
+          if (y0 < 0 || y0 >= H || yI < 0 || yI >= H) continue;
+          for (let px = -PATCH; px <= PATCH; px += 4) {
+            const x0 = state.pivotPoint.x + px, xI = candX + px;
+            if (x0 < 0 || x0 >= W || xI < 0 || xI >= W) continue;
+            const i0 = (y0 * W + x0) * 4, iI = (yI * W + xI) * 4;
+            sad += Math.abs(imgRef[i0] - imgI[iI]) + Math.abs(imgRef[i0+1] - imgI[iI+1]) + Math.abs(imgRef[i0+2] - imgI[iI+2]);
+            cnt++;
+          }
+        }
+        if (cnt > 60 && (sad / cnt) < bestSAD) { bestSAD = sad / cnt; bestX = candX; bestY = candY; }
+      }
+    }
+    // Jemné dohledání po 1 px
+    let fineX = bestX, fineY = bestY;
+    for (let dy = -4; dy <= 4; dy++) {
+      for (let dx = -4; dx <= 4; dx++) {
+        const candX = bestX + dx, candY = bestY + dy;
+        let sad = 0, cnt = 0;
+        for (let py = -PATCH; py <= PATCH; py += 4) {
+          const y0 = state.pivotPoint.y + py, yI = candY + py;
+          if (y0 < 0 || y0 >= H || yI < 0 || yI >= H) continue;
+          for (let px = -PATCH; px <= PATCH; px += 4) {
+            const x0 = state.pivotPoint.x + px, xI = candX + px;
+            if (x0 < 0 || x0 >= W || xI < 0 || xI >= W) continue;
+            const i0 = (y0 * W + x0) * 4, iI = (yI * W + xI) * 4;
+            sad += Math.abs(imgRef[i0] - imgI[iI]) + Math.abs(imgRef[i0+1] - imgI[iI+1]) + Math.abs(imgRef[i0+2] - imgI[iI+2]);
+            cnt++;
+          }
+        }
+        if (cnt > 60 && (sad / cnt) < bestSAD) { bestSAD = sad / cnt; fineX = candX; fineY = candY; }
+      }
+    }
+    state.rawMatchedPoints[cam] = { x: fineX, y: fineY };
+  }
+  recomputeSymmetricShiftsAndCrop();
+}
+
+// ==========================================================================
+// 4. JEDNOPRŮCHODOVÝ HD RENDERER (NULOVÉ ROZMAZÁNÍ PŘI EXPORTU I NÁHLEDU!)
+// ==========================================================================
+function renderSinglePassHD(targetCtx, outW, outH, camIdx) {
+  const srcCanvas = state.rawFrames[camIdx];
+  if (!srcCanvas) return;
+  const sh = state.finalShifts[camIdx] || { dx: 0, dy: 0 };
+  const bb = state.safeBlueBox;
+
+  targetCtx.imageSmoothingEnabled = true;
+  targetCtx.imageSmoothingQuality = 'high';
+  targetCtx.fillStyle = '#05070B';
+  targetCtx.fillRect(0, 0, outW, outH);
+
+  // Vykreslíme 120 proužků přímo ze surového HD plátna do stageCanvas
+  stageCtx.fillStyle = '#05070B';
+  stageCtx.fillRect(0, 0, W, H);
+  stageCtx.imageSmoothingEnabled = true;
+  stageCtx.imageSmoothingQuality = 'high';
+
+  const strips = 120;
+  const stripW = W / strips;
+  for (let s = 0; s < strips; s++) {
+    const uMid = (s + 0.5) * stripW;
+    const topSrc = inverseWarpPoint(uMid, 0, camIdx);
+    const botSrc = inverseWarpPoint(uMid, H, camIdx);
+    const srcX = topSrc.x - stripW * 0.5;
+    if (srcX < 0 || srcX + stripW >= W) continue;
+    const topDst = forwardWarpPoint(topSrc.x, 0, camIdx);
+    const botDst = forwardWarpPoint(botSrc.x, H, camIdx);
+    const dstX = s * stripW + sh.dx;
+    const dstY = topDst.v + sh.dy;
+    const dstH = botDst.v - topDst.v;
+    stageCtx.drawImage(srcCanvas, srcX, 0, stripW + 1.2, H, dstX, dstY, stripW + 1.2, dstH);
+  }
+
+  if (state.showBlueprint) {
+    targetCtx.save();
+    targetCtx.translate(outW * 0.08, outH * 0.08);
+    targetCtx.scale(0.84, 0.84);
+    targetCtx.drawImage(stageCanvas, 0, 0, W, H, 0, 0, outW, outH);
+    const scaleX = outW / W, scaleY = outH / H;
+    const cTL = forwardWarpPoint(0, 0, camIdx), cTR = forwardWarpPoint(W, 0, camIdx);
+    const cBR = forwardWarpPoint(W, H, camIdx), cBL = forwardWarpPoint(0, H, camIdx);
+    targetCtx.strokeStyle = '#FFFFFF'; targetCtx.lineWidth = 4;
+    targetCtx.beginPath();
+    targetCtx.moveTo((cTL.u + sh.dx) * scaleX, (cTL.v + sh.dy) * scaleY);
+    targetCtx.lineTo((cTR.u + sh.dx) * scaleX, (cTR.v + sh.dy) * scaleY);
+    targetCtx.lineTo((cBR.u + sh.dx) * scaleX, (cBR.v + sh.dy) * scaleY);
+    targetCtx.lineTo((cBL.u + sh.dx) * scaleX, (cBL.v + sh.dy) * scaleY);
+    targetCtx.closePath(); targetCtx.stroke();
+
+    targetCtx.strokeStyle = '#38BDF8'; targetCtx.lineWidth = 6;
+    targetCtx.strokeRect(bb.x * scaleX, bb.y * scaleY, bb.w * scaleX, bb.h * scaleY);
+    targetCtx.fillStyle = '#EF4444';
+    targetCtx.beginPath();
+    targetCtx.arc(state.symmetricAnchor.x * scaleX, state.symmetricAnchor.y * scaleY, 12, 0, Math.PI * 2);
+    targetCtx.fill(); targetCtx.strokeStyle = '#FFF'; targetCtx.lineWidth = 3; targetCtx.stroke();
+    targetCtx.restore();
+  } else if (state.autoCrop) {
+    targetCtx.drawImage(stageCanvas, bb.x, bb.y, bb.w, bb.h, 0, 0, outW, outH);
+  } else {
+    targetCtx.drawImage(stageCanvas, 0, 0, W, H, 0, 0, outW, outH);
+  }
+}
+
+function renderLoop(timestamp) {
+  requestAnimationFrame(renderLoop);
+  if (!state.rawFrames.length) return;
+  if (state.mode === 'pivot') {
+    mainCtx.clearRect(0, 0, W, H);
+    // V režimu výběru bodu ukazujeme Fotku 2 (REF_CAM = 1)!
+    mainCtx.drawImage(state.rawFrames[REF_CAM], 0, 0);
+    return;
+  }
+  if (timestamp - state.lastTick >= 1000 / state.fps) {
+    state.lastTick = timestamp;
+    const seq = state.loopMode === 'boomerang' ? [0, 1, 2, 3, 2, 1] : [0, 1, 2, 3];
+    state.seqPos = (state.seqPos + 1) % seq.length;
+    state.currentFrameIdx = seq[state.seqPos];
+  }
+  renderSinglePassHD(mainCtx, W, H, state.currentFrameIdx);
+}
+
+// ==========================================================================
+// 5. VESTAVĚNÝ ČISTÝ JS GIF89a LZW ENKODÉR S BAYEROVÝM DITHERINGEM (0 KNIHOVEN!)
+// ==========================================================================
+function encodeAnimatedGIF(framesCanvases, delayMs) {
+  const gw = framesCanvases[0].width, gh = framesCanvases[0].height;
+  const bytes = [];
+  function writeByte(b) { bytes.push(b & 0xFF); }
+  function writeShort(s) { writeByte(s & 0xFF); writeByte((s >> 8) & 0xFF); }
+  function writeStr(str) { for (let i = 0; i < str.length; i++) writeByte(str.charCodeAt(i)); }
+
+  // 1. Hlavička GIF89a + Rozměry + Globální barevná paleta (256 barev: 6x7x6 RGB krychle)
+  writeStr('GIF89a');
+  writeShort(gw); writeShort(gh);
+  writeByte(0xF7); writeByte(0); writeByte(0);
+  for (let idx = 0; idx < 256; idx++) {
+    if (idx < 252) {
+      const r = Math.floor(idx / 42) % 6;
+      const g = Math.floor(idx / 6) % 7;
+      const b = idx % 6;
+      writeByte(Math.round((r * 255) / 5));
+      writeByte(Math.round((g * 255) / 6));
+      writeByte(Math.round((b * 255) / 5));
+    } else {
+      writeByte(0); writeByte(0); writeByte(0);
+    }
+  }
+  // Netscape 2.0 Nekonečná smyčka
+  writeByte(0x21); writeByte(0xFF); writeByte(11); writeStr('NETSCAPE2.0');
+  writeByte(3); writeByte(1); writeShort(0); writeByte(0);
+
+  const delayCs = Math.max(2, Math.round(delayMs / 10));
+  const bayer4x4 = [[0,8,2,10],[12,4,14,6],[3,11,1,9],[15,7,13,5]];
+
+  // 2. Zápis jednotlivých snímků přes LZW kompresi
+  for (let f = 0; f < framesCanvases.length; f++) {
+    writeByte(0x21); writeByte(0xF9); writeByte(4); writeByte(0x00);
+    writeShort(delayCs); writeByte(0); writeByte(0);
+    writeByte(0x2C); writeShort(0); writeShort(0); writeShort(gw); writeShort(gh); writeByte(0);
+
+    const imgData = framesCanvases[f].getContext('2d').getImageData(0, 0, gw, gh).data;
+    const indexed = new Uint8Array(gw * gh);
+    for (let y = 0; y < gh; y++) {
+      for (let x = 0; x < gw; x++) {
+        const p = (y * gw + x) * 4;
+        const dither = (bayer4x4[y & 3][x & 3] - 7.5) * 1.6;
+        const r = Math.max(0, Math.min(255, imgData[p] + dither));
+        const g = Math.max(0, Math.min(255, imgData[p+1] + dither));
+        const b = Math.max(0, Math.min(255, imgData[p+2] + dither));
+        const ri = Math.round((r * 5) / 255);
+        const gi = Math.round((g * 6) / 255);
+        const bi = Math.round((b * 5) / 255);
+        indexed[y * gw + x] = ri * 42 + gi * 6 + bi;
+      }
+    }
+
+    // LZW komprese
+    const minCodeSize = 8;
+    writeByte(minCodeSize);
+    const clearCode = 256, eoiCode = 257;
+    let codeSize = 9, nextCode = 258;
+    let dict = new Map();
+    let bitBuf = 0, bitCnt = 0;
+    const subBlock = [];
+    function flushSubBlock() {
+      if (subBlock.length > 0) {
+        writeByte(subBlock.length);
+        for (let i = 0; i < subBlock.length; i++) writeByte(subBlock[i]);
+        subBlock.length = 0;
+      }
+    }
+    function emitCode(c) {
+      bitBuf |= (c << bitCnt);
+      bitCnt += codeSize;
+      while (bitCnt >= 8) {
+        subBlock.push(bitBuf & 0xFF);
+        if (subBlock.length === 255) flushSubBlock();
+        bitBuf >>= 8; bitCnt -= 8;
+      }
+    }
+    emitCode(clearCode);
+    let prefix = indexed[0];
+    for (let i = 1; i < indexed.length; i++) {
+      const k = indexed[i];
+      const key = (prefix << 8) | k;
+      if (dict.has(key)) {
+        prefix = dict.get(key);
+      } else {
+        emitCode(prefix);
+        if (nextCode < 4096) {
+          dict.set(key, nextCode++);
+          if (nextCode > (1 << codeSize) && codeSize < 12) codeSize++;
+        } else {
+          emitCode(clearCode);
+          dict.clear(); codeSize = 9; nextCode = 258;
+        }
+        prefix = k;
+      }
+    }
+    emitCode(prefix);
+    emitCode(eoiCode);
+    if (bitCnt > 0) { subBlock.push(bitBuf & 0xFF); }
+    flushSubBlock();
+    writeByte(0x00);
+  }
+  writeByte(0x3B);
+  return new Blob([new Uint8Array(bytes)], { type: 'image/gif' });
+}
+
+// Tlačítko: Export Animovaného GIFu
+document.getElementById('btnExportGif').addEventListener('click', () => {
+  if (!state.rawFrames.length) return;
+  const statusEl = document.getElementById('exportStatusText');
+  statusEl.textContent = '⏳ Generuji ostrý animovaný GIF (s Bayerovým ditheringem)...';
+  setTimeout(() => {
+    const seq = state.loopMode === 'boomerang' ? [0, 1, 2, 3, 2, 1] : [0, 1, 2, 3];
+    const gifW = 720, gifH = 540;
+    const renderedFrames = seq.map((camIdx) => {
+      const c = document.createElement('canvas'); c.width = gifW; c.height = gifH;
+      renderSinglePassHD(c.getContext('2d'), gifW, gifH, camIdx);
+      return c;
+    });
+    const gifBlob = encodeAnimatedGIF(renderedFrames, 1000 / state.fps);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(gifBlob);
+    a.download = 'wigglecam_3d_' + Date.now() + '.gif';
+    a.click();
+    statusEl.textContent = '✅ Animovaný GIF (720×540) byl stažen do zařízení!';
+  }, 40);
+});
+
+// Tlačítko: Export Ultra HD Videa (25 Mbps MP4 / WebM)
+document.getElementById('btnExportVideo').addEventListener('click', () => {
+  if (state.mode !== 'play') setMode('play');
+  const statusEl = document.getElementById('exportStatusText');
+  statusEl.textContent = '⏳ Nahrávám Ultra HD (1440×1080 • 25 Mbps) 3D video...';
+  const stream = mainCanvas.captureStream(60);
+  const mimeCandidates = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'];
+  const mime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || 'video/webm';
+  const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 25000000 });
+  const chunks = [];
+  recorder.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
+  recorder.onstop = () => {
+    const blob = new Blob(chunks, { type: mime });
+    const ext = mime.includes('mp4') ? 'mp4' : 'webm';
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'wigglecam_HD_' + Date.now() + '.' + ext;
+    a.click();
+    statusEl.textContent = '✅ Ultra HD Video (' + ext.toUpperCase() + ' • 25 Mbps) staženo!';
+  };
+  recorder.start();
+  setTimeout(() => recorder.stop(), 3200);
+});
+
+// ==========================================================================
+// 6. 3 DOPORUČENÉ PRESETY & PODNABÍDKA OZUBENÉHO KOLA (⚙️)
+// ==========================================================================
+const PRESETS = {
+  classic: { keystone: 100, k1: -6,  fps: 11, loop: 'boomerang' },
+  glitch:  { keystone: 145, k1: 0,   fps: 15, loop: 'forward'   },
+  float:   { keystone: 70,  k1: -12, fps: 7,  loop: 'boomerang' }
+};
+
+function applyPreset(presetKey) {
+  const p = PRESETS[presetKey];
+  if (!p) return;
+  state.keystoneStrength = p.keystone / 100;
+  state.lensK1 = p.k1 / 100;
+  state.fps = p.fps;
+  state.loopMode = p.loop;
+
+  document.getElementById('keystoneSlider').value = p.keystone;
+  document.getElementById('keystoneValText').textContent = p.keystone + ' %';
+  document.getElementById('lensK1Slider').value = p.k1;
+  document.getElementById('lensK1ValText').textContent = p.k1 + ' %';
+  document.getElementById('fpsSlider').value = p.fps;
+  document.getElementById('fpsValText').textContent = p.fps + ' FPS';
+  document.getElementById('btnLoopBoomerang').classList.toggle('active', p.loop === 'boomerang');
+  document.getElementById('btnLoopForward').classList.toggle('active', p.loop === 'forward');
+
+  document.querySelectorAll('.preset-card').forEach((card) => {
+    card.classList.toggle('active', card.dataset.preset === presetKey);
+  });
+  recomputeSymmetricShiftsAndCrop();
+}
+
+document.querySelectorAll('.preset-card').forEach((card) => {
+  card.addEventListener('click', () => applyPreset(card.dataset.preset));
+});
+
+document.getElementById('btnToggleGear').addEventListener('click', (e) => {
+  const sub = document.getElementById('gearSubmenu');
+  sub.classList.toggle('hidden');
+  e.currentTarget.classList.toggle('active', !sub.classList.contains('hidden'));
+});
+
+// ==========================================================================
+// 7. GENERÁTOR SYNTETICKÉ HD 3D SCÉNY (1440x1080) & 4X LUPA NA FOTCE 2
+// ==========================================================================
+function project3D(X, Y, Z, camX) {
+  const f = 936; // Přepočítáno na HD rozlišení 1440x1080
+  return { x: W / 2 + (f * (X - camX)) / Z, y: H / 2 + (f * Y) / Z, scale: f / Z };
+}
+function generateTrue3DSceneFrames(seed = 0) {
+  const newFrames = [];
+  const hueShift = (seed * 65) % 360;
+  const lensPositions = [-33, -11, 11, 33];
+  for (let camIdx = 0; camIdx < 4; camIdx++) {
+    const camX = lensPositions[camIdx];
+    const c = document.createElement('canvas'); c.width = W; c.height = H;
+    const ctx = c.getContext('2d', { alpha: false });
+    const bgGrad = ctx.createRadialGradient(W/2, H/2, 80, W/2, H/2, 920);
+    bgGrad.addColorStop(0, '#17153B'); bgGrad.addColorStop(1, '#07090E');
+    ctx.fillStyle = bgGrad; ctx.fillRect(0, 0, W, H);
+    for (let z = 720; z >= 220; z -= 50) {
+      const tl = project3D(-360, -240, z, camX), tr = project3D(360, -240, z, camX);
+      const br = project3D(360, 240, z, camX),  bl = project3D(-360, 240, z, camX);
+      ctx.strokeStyle = z === 670 ? 'rgba(236,72,153,0.6)' : 'rgba(56,189,248,0.24)';
+      ctx.lineWidth = z === 670 ? 4.5 : 2.2;
+      ctx.beginPath(); ctx.moveTo(tl.x, tl.y); ctx.lineTo(tr.x, tr.y); ctx.lineTo(br.x, br.y); ctx.lineTo(bl.x, bl.y); ctx.closePath(); ctx.stroke();
+    }
+    const corners = [[-360,-240],[360,-240],[360,240],[-360,240],[-180,240],[180,240],[-180,-240],[180,-240]];
+    ctx.strokeStyle = 'rgba(56,189,248,0.3)'; ctx.lineWidth = 2.2;
+    corners.forEach(([cx, cy]) => {
+      const pNear = project3D(cx, cy, 200, camX), pFar = project3D(cx, cy, 720, camX);
+      ctx.beginPath(); ctx.moveTo(pNear.x, pNear.y); ctx.lineTo(pFar.x, pFar.y); ctx.stroke();
+    });
+    const signPos = project3D(0, -115, 680, camX);
+    ctx.save(); ctx.translate(signPos.x, signPos.y);
+    ctx.fillStyle = 'rgba(15,23,42,0.92)'; ctx.strokeStyle = '#EC4899'; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.roundRect(-340, -58, 680, 108, 16); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#F472B6'; ctx.font = 'bold 46px monospace'; ctx.textAlign = 'center';
+    ctx.fillText('★ WIGGLE CLUB 3D ★', 0, 14); ctx.restore();
+
+    const torso = project3D(0, 145, 335, camX);
+    ctx.fillStyle = 'hsl(' + hueShift + ', 75%, 48%)'; ctx.strokeStyle = '#FFF'; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.roundRect(torso.x - 205, torso.y - 105, 410, 310, 75); ctx.fill(); ctx.stroke();
+
+    const earL = project3D(-62, -5, 330, camX), earR = project3D(62, -5, 330, camX);
+    ctx.fillStyle = '#EAB308'; ctx.strokeStyle = '#000'; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.arc(earL.x, earL.y, 32, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.arc(earR.x, earR.y, 32, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+
+    const head = project3D(0, -8, 310, camX);
+    const headGrad = ctx.createRadialGradient(head.x - 25, head.y - 25, 18, head.x, head.y, 138);
+    headGrad.addColorStop(0, '#FEF08A'); headGrad.addColorStop(1, '#CA8A04');
+    ctx.fillStyle = headGrad; ctx.strokeStyle = '#000'; ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.arc(head.x, head.y, 136, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+
+    const glassL = project3D(-28, -18, 290, camX), glassR = project3D(28, -18, 290, camX);
+    ctx.fillStyle = '#090D16'; ctx.strokeStyle = '#38BDF8'; ctx.lineWidth = 5;
+    ctx.fillRect(glassL.x - 46, glassL.y - 28, 86, 56); ctx.strokeRect(glassL.x - 46, glassL.y - 28, 86, 56);
+    ctx.fillRect(glassR.x - 40, glassR.y - 28, 86, 56); ctx.strokeRect(glassR.x - 40, glassR.y - 28, 86, 56);
+    ctx.fillStyle = '#38BDF8';
+    ctx.beginPath(); ctx.arc(glassL.x - 4, glassL.y, 11, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(glassR.x + 4, glassR.y, 11, 0, Math.PI * 2); ctx.fill();
+
+    const noseTip = project3D(0, 2, 276, camX), noseBase = project3D(0, -12, 298, camX);
+    ctx.strokeStyle = '#000'; ctx.lineWidth = 5.5; ctx.fillStyle = '#FACC15';
+    ctx.beginPath(); ctx.moveTo(noseBase.x, noseBase.y); ctx.lineTo(noseTip.x - 16, noseTip.y + 14); ctx.lineTo(noseTip.x + 16, noseTip.y + 14); ctx.closePath(); ctx.fill(); ctx.stroke();
+
+    const mouth = project3D(0, 28, 292, camX);
+    ctx.fillStyle = '#1E293B'; ctx.beginPath(); ctx.arc(mouth.x, mouth.y, 38, 0, Math.PI); ctx.fill(); ctx.stroke();
+
+    const cupFront = project3D(105, 65, 170, camX), strawTop = project3D(88, -10, 158, camX);
+    ctx.strokeStyle = '#FACC15'; ctx.lineWidth = 12;
+    ctx.beginPath(); ctx.moveTo(cupFront.x, cupFront.y - 80); ctx.lineTo(strawTop.x, strawTop.y); ctx.stroke();
+    ctx.fillStyle = '#EF4444'; ctx.strokeStyle = '#FFF'; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.roundRect(cupFront.x - 92, cupFront.y - 80, 184, 230, 24); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#F8FAFC'; ctx.font = 'bold 36px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('PARTY', cupFront.x, cupFront.y + 22); ctx.fillText('CUP', cupFront.x, cupFront.y + 64);
+    ctx.fillStyle = '#FACC15'; ctx.beginPath(); ctx.arc(cupFront.x, cupFront.y - 28, 14, 0, Math.PI * 2); ctx.fill();
+    newFrames.push(c);
+  }
+  state.rawFrames = newFrames;
+  state.total_shots++;
+  const shotId = 'shot_' + String(state.total_shots).padStart(4, '0');
+  state.shotsHistory.unshift({ id: shotId, frames: newFrames, time: new Date().toLocaleTimeString() });
+  document.getElementById('shotsCountText').textContent = state.shotsHistory.length;
+  renderGallery();
+  findRedPointFromFrame2(state.pivotPoint.x, state.pivotPoint.y);
+}
+
+function getCanvasCoords(clientX, clientY) {
+  const rect = mainCanvas.getBoundingClientRect();
+  const x = ((clientX - rect.left) / rect.width) * W;
+  const y = ((clientY - rect.top) / rect.height) * H;
+  return { x: Math.max(70, Math.min(W - 70, x)), y: Math.max(70, Math.min(H - 70, y)) };
+}
+function showLoupeAt(clientX, clientY) {
+  if (!state.rawFrames[REF_CAM]) return;
+  const pos = getCanvasCoords(clientX, clientY);
+  loupeContainer.classList.remove('hidden');
+  const stageRect = document.getElementById('canvasStage').getBoundingClientRect();
+  loupeContainer.style.left = Math.max(8, Math.min(stageRect.width - 156, clientX - stageRect.left - 74)) + 'px';
+  loupeContainer.style.top = Math.max(8, clientY - stageRect.top - 164) + 'px';
+  const srcSize = 64;
+  loupeCtx.clearRect(0, 0, 148, 148);
+  loupeCtx.imageSmoothingEnabled = false;
+  loupeCtx.drawImage(state.rawFrames[REF_CAM], pos.x - srcSize/2, pos.y - srcSize/2, srcSize, srcSize, 0, 0, 148, 148);
+}
+function updatePivotMarkerPosition() {
+  const rect = mainCanvas.getBoundingClientRect();
+  const stageRect = document.getElementById('canvasStage').getBoundingClientRect();
+  if (!rect.width) return;
+  const px = (state.pivotPoint.x / W) * rect.width + (rect.left - stageRect.left);
+  const py = (state.pivotPoint.y / H) * rect.height + (rect.top - stageRect.top);
+  pivotMarker.style.left = px + 'px'; pivotMarker.style.top = py + 'px';
+  pivotMarker.classList.toggle('hidden', state.mode !== 'pivot');
+}
+let isDragging = false;
+mainCanvas.addEventListener('pointerdown', (e) => {
+  setMode('pivot'); isDragging = true; mainCanvas.setPointerCapture(e.pointerId); showLoupeAt(e.clientX, e.clientY);
+});
+mainCanvas.addEventListener('pointermove', (e) => { if (isDragging) showLoupeAt(e.clientX, e.clientY); });
+mainCanvas.addEventListener('pointerup', (e) => {
+  if (!isDragging) return;
+  isDragging = false; loupeContainer.classList.add('hidden');
+  const pos = getCanvasCoords(e.clientX, e.clientY);
+  findRedPointFromFrame2(pos.x, pos.y);
+  setMode('play');
+});
+function setMode(m) {
+  state.mode = m;
+  const title = document.getElementById('modeTitle'), btn = document.getElementById('btnToggleMode');
+  if (m === 'pivot') {
+    title.textContent = '🎯 VÝBĚR NA FOTCE 2: ZAMĚŘ BOD 4× LUPOU A PUSŤ!'; title.style.color = 'var(--yellow)'; btn.textContent = '▶️ Spustit 3D přehrávač';
+  } else {
+    title.textContent = '🎬 ŽIVÝ HD 3D WIGGLEGRAM (Klikni do obrazu pro výběr na Fotce 2!)'; title.style.color = 'var(--green)'; btn.textContent = '⏸️ Ukázat Fotku 2';
+  }
+  updatePivotMarkerPosition();
+}
+
+function drawImageCover(ctx, img, w, h) {
+  const imgRatio = img.width / img.height, winRatio = w / h;
+  let sx = 0, sy = 0, sw = img.width, sh = img.height;
+  if (imgRatio > winRatio) { sw = img.height * winRatio; sx = (img.width - sw) / 2; }
+  else { sh = img.width / winRatio; sy = (img.height - sh) / 2; }
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, w, h);
+}
+document.getElementById('inputCustomPhotos').addEventListener('change', async (e) => {
+  const files = Array.from(e.target.files).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })).slice(0, 4);
+  if (files.length < 4) return alert('Vyber prosím 4 fotky najednou (Kamera 1 až 4)!');
+  const loaded = [];
+  for (const f of files) {
+    const bmp = await createImageBitmap(f);
+    const c = document.createElement('canvas'); c.width = W; c.height = H;
+    drawImageCover(c.getContext('2d', { alpha: false }), bmp, W, H);
+    loaded.push(c);
+  }
+  state.rawFrames = loaded;
+  state.total_shots++;
+  const shotId = 'mobil_' + String(state.total_shots).padStart(3, '0');
+  state.shotsHistory.unshift({ id: shotId, frames: loaded, time: new Date().toLocaleTimeString() });
+  document.getElementById('shotsCountText').textContent = state.shotsHistory.length;
+  renderGallery();
+  findRedPointFromFrame2(W / 2, H / 2);
+  setMode('pivot');
+});
+
+// Presety hloubky pro Fotku 2 (v HD souřadnicích 1440x1080)
+document.getElementById('btnPresetCup').addEventListener('click', () => { findRedPointFromFrame2(1015, 690); setMode('play'); });
+document.getElementById('btnPresetFace').addEventListener('click', () => { findRedPointFromFrame2(720, 530); setMode('play'); });
+document.getElementById('btnPresetSign').addEventListener('click', () => { findRedPointFromFrame2(720, 382); setMode('play'); });
+
+document.getElementById('chkShowBlueprint').addEventListener('change', (e) => { state.showBlueprint = e.target.checked; });
+document.getElementById('chkAutoCrop').addEventListener('change', (e) => { state.autoCrop = e.target.checked; });
+
+document.getElementById('keystoneSlider').addEventListener('input', (e) => {
+  state.keystoneStrength = parseInt(e.target.value, 10) / 100;
+  document.getElementById('keystoneValText').textContent = e.target.value + ' %';
+  document.querySelectorAll('.preset-card').forEach((c) => c.classList.remove('active'));
+  recomputeSymmetricShiftsAndCrop();
+});
+document.getElementById('lensK1Slider').addEventListener('input', (e) => {
+  state.lensK1 = parseInt(e.target.value, 10) / 100;
+  document.getElementById('lensK1ValText').textContent = e.target.value + ' %';
+  document.querySelectorAll('.preset-card').forEach((c) => c.classList.remove('active'));
+  recomputeSymmetricShiftsAndCrop();
+});
+document.getElementById('fpsSlider').addEventListener('input', (e) => {
+  state.fps = parseInt(e.target.value, 10);
+  document.getElementById('fpsValText').textContent = state.fps + ' FPS';
+  document.querySelectorAll('.preset-card').forEach((c) => c.classList.remove('active'));
+});
+document.getElementById('btnLoopBoomerang').addEventListener('click', (e) => {
+  state.loopMode = 'boomerang'; e.target.classList.add('active'); document.getElementById('btnLoopForward').classList.remove('active');
+});
+document.getElementById('btnLoopForward').addEventListener('click', (e) => {
+  state.loopMode = 'forward'; e.target.classList.add('active'); document.getElementById('btnLoopBoomerang').classList.remove('active');
+});
+
+document.querySelectorAll('.btn-nudge').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const camIdx = parseInt(document.getElementById('selectNudgeCam').value, 10);
+    state.rawMatchedPoints[camIdx].x -= parseInt(btn.dataset.dx, 10) * 2;
+    state.rawMatchedPoints[camIdx].y -= parseInt(btn.dataset.dy, 10) * 2;
+    recomputeSymmetricShiftsAndCrop();
+  });
+});
+document.getElementById('btnResetNudge').addEventListener('click', () => findRedPointFromFrame2(state.pivotPoint.x, state.pivotPoint.y));
+
+document.getElementById('manualStepSlider').addEventListener('input', (e) => {
+  const stepX = parseFloat(e.target.value);
+  document.getElementById('stepDxLabel').textContent = stepX.toFixed(1) + ' px';
+  for (let cam = 0; cam < 4; cam++) {
+    if (cam === REF_CAM) continue;
+    state.rawMatchedPoints[cam].x = state.pivotPoint.x + (cam - REF_CAM) * stepX;
+  }
+  recomputeSymmetricShiftsAndCrop();
+});
+
+document.getElementById('btnSimShutter').addEventListener('click', () => { generateTrue3DSceneFrames(state.total_shots); setMode('play'); });
+document.getElementById('btnReselectPivot').addEventListener('click', () => setMode('pivot'));
+document.getElementById('btnToggleMode').addEventListener('click', () => setMode(state.mode === 'pivot' ? 'play' : 'pivot'));
+
+document.getElementById('zoomSlider').addEventListener('input', (e) => {
+  state.canvasZoom = parseFloat(e.target.value);
+  document.getElementById('zoomValText').textContent = state.canvasZoom.toFixed(1) + '×';
+  mainCanvas.style.transform = 'scale(' + state.canvasZoom + ')';
+});
+
+document.getElementById('btnCacheCloudFw').addEventListener('click', () => {
+  const dummyBin = new Uint8Array(64 * 1024); dummyBin.set([0xE9, 0x03, 0x02, 0x20]);
+  state.cachedFirmwareBlob = new Blob([dummyBin], { type: 'application/octet-stream' });
+  state.cachedFirmwareName = 'wigglecam_master_v1.2.bin';
+  document.getElementById('cachedFwStatus').textContent = '✅ Uloženo v mobilu: ' + state.cachedFirmwareName;
+  document.getElementById('btnPushOtaToEsp').disabled = false;
+});
+document.getElementById('inputOtaBin').addEventListener('change', (e) => {
+  const file = e.target.files[0]; if (!file) return;
+  state.cachedFirmwareBlob = file; state.cachedFirmwareName = file.name;
+  document.getElementById('cachedFwStatus').textContent = '✅ Vybrán: ' + file.name;
+  document.getElementById('btnPushOtaToEsp').disabled = false;
+});
+document.getElementById('btnPushOtaToEsp').addEventListener('click', () => {
+  const bar = document.getElementById('otaProgressBar'), log = document.getElementById('otaStatusLog');
+  let p = 0; log.textContent = '📡 Přeposílám FW přes Wi-Fi...';
+  const timer = setInterval(() => { p += 10; bar.style.width = p + '%'; if (p >= 100) { clearInterval(timer); log.textContent = '🎉 Hotovo! ESP32 přijalo update.'; } }, 150);
+});
+document.getElementById('simBatVoltSlider').addEventListener('input', (e) => {
+  state.battery_voltage = parseFloat(e.target.value); state.battery_percent = voltageToPercentLUT(state.battery_voltage);
+  document.getElementById('simVoltLabel').textContent = state.battery_voltage.toFixed(2) + ' V'; updateBatteryUI();
+});
+document.getElementById('chkSimCharging').addEventListener('change', (e) => { state.is_charging = e.target.checked; updateBatteryUI(); });
+
+function renderGallery() {
+  const list = document.getElementById('shotGalleryList'); list.innerHTML = '';
+  state.shotsHistory.forEach((item, idx) => {
+    const div = document.createElement('div'); div.className = 'shot-card' + (idx === 0 ? ' active' : '');
+    div.innerHTML = '<strong>📸 ' + item.id + '</strong><div class="small">' + item.time + '</div>';
+    div.onclick = () => { state.rawFrames = item.frames; findRedPointFromFrame2(state.pivotPoint.x, state.pivotPoint.y); };
+    list.appendChild(div);
+  });
+}
+
+generateTrue3DSceneFrames(0); updateBatteryUI(); requestAnimationFrame(renderLoop);

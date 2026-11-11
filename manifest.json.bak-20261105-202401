@@ -1,0 +1,13 @@
+{
+  "name": "WiggleCam 3D — Insta Displej & Studio",
+  "short_name": "WiggleCam 3D",
+  "lang": "cs",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0B0F19",
+  "theme_color": "#38BDF8",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="theme-color" content="#141516" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Wigglecam" />
+  <title>Wigglecam</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="icon.svg" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-gear" viewBox="0 0 24 24"><path id="gearPath" d="" /><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3.2 3 3.2 15 0 18M12 3c-3.2 3-3.2 15 0 18"/></symbol>
+    <symbol id="i-battery" viewBox="0 0 24 24"><rect x="2.5" y="7" width="16.5" height="10" rx="2.4"/><path d="M21.5 10.5v3"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V5M7.5 9.5 12 5l4.5 4.5M5 19.5h14"/></symbol>
+    <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 15V4M8 7.5l4-4 4 4M6 11.5v7A1.5 1.5 0 0 0 7.5 20h9a1.5 1.5 0 0 0 1.5-1.5v-7"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l.8 12.2A1.5 1.5 0 0 0 8.8 20.5h6.4a1.5 1.5 0 0 0 1.5-1.3L17.5 7M10 11v5.5M14 11v5.5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="12" rx="3"/><circle cx="12" cy="13" r="3.3"/><path d="M8.5 7l1.3-2.2h4.4L15.5 7"/></symbol>
+    <symbol id="i-gallery" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.6"/><rect x="13" y="4" width="7" height="7" rx="1.6"/><rect x="4" y="13" width="7" height="7" rx="1.6"/><rect x="13" y="13" width="7" height="7" rx="1.6"/></symbol>
+    <symbol id="i-wiggle" viewBox="0 0 24 24"><path d="M2.5 14.5c2.7-8 5-8 7.2-2.5s4.6 5.5 7.2 0 3.4-5.5 4.6-2"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></symbol>
+    <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M3 9.5a14 14 0 0 1 18 0M6 13a9.5 9.5 0 0 1 12 0M9.2 16.4a5 5 0 0 1 5.6 0"/><circle cx="12" cy="19.2" r="1" fill="currentColor"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.8v.2"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5M16 7l5 5-5 5M13.5 5 10.5 19"/></symbol>
+  </defs>
+</svg>
+
+<header class="top">
+  <div class="brand">
+    <svg class="mark" viewBox="0 0 40 12" aria-hidden="true"><circle cx="5" cy="6" r="3.6"/><circle cx="15" cy="6" r="3.6"/><circle cx="25" cy="6" r="3.6" class="on"/><circle cx="35" cy="6" r="3.6"/></svg>
+    <span class="wordmark" id="wordmark">Wigglecam</span>
+  </div>
+  <div class="top-right">
+    <button id="chipConn" class="chip" type="button" data-go="camera"><i id="connDot" class="dot"></i><span id="connText"></span></button>
+    <div id="batPill" class="chip bat-ok" title="">
+      <svg class="ic" viewBox="0 0 24 24"><use href="#i-battery"/><rect id="batFill" x="4.6" y="9.1" width="12" height="5.8" rx="1" class="fillrect"/></svg>
+      <span id="batPercentText">–</span>
+    </div>
+    <button id="btnLang" class="chip chip-btn" type="button" data-i18n-title="langSwitch" data-i18n-aria="langSwitch"><svg class="ic"><use href="#i-globe"/></svg><span id="langText">CZ</span></button>
+  </div>
+</header>
+
+<main>
+  <!-- ======================= STUDIO ======================= -->
+  <section id="screenStudio" class="screen">
+    <div class="studio">
+      <div class="studio-view">
+        <div class="viewer" id="canvasStage">
+          <canvas id="mainCanvas" width="1440" height="1080"></canvas>
+          <div class="v-top">
+            <span class="chip glass" id="viewerName"></span>
+            <span class="chip glass" id="viewerInfo"></span>
+          </div>
+          <div id="pivotMarker" class="ring hidden"></div>
+          <div id="loupeContainer" class="loupe hidden"><canvas id="loupeCanvas" width="144" height="144"></canvas><div class="crosshair"></div></div>
+          <div class="v-bottom"><div id="lensBar" class="lensbar glass"><i></i><i></i><i></i><i></i></div></div>
+          <div id="emptyState" class="empty">
+            <div class="empty-card glass">
+              <h2 data-i18n="emptyTitle"></h2>
+              <p data-i18n="emptyText"></p>
+              <div class="empty-actions">
+                <button class="btn btn-primary" type="button" id="btnEmptyCamera" data-go="camera"><svg class="ic"><use href="#i-camera"/></svg><span data-i18n="emptyCamera"></span></button>
+                <label class="btn btn-glass" for="inputCustomPhotos"><svg class="ic"><use href="#i-upload"/></svg><span data-i18n="emptyUpload"></span></label>
+                <button class="btn btn-ghost" type="button" id="btnEmptyDemo" data-i18n="emptyDemo"></button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="strip-row">
+          <div id="frameStrip" class="strip" aria-label="Frames"></div>
+          <div class="strip-meta" id="stripMeta"></div>
+        </div>
+      </div>
+
+      <div class="studio-controls">
+        <div class="ctl-block">
+          <div class="ctl-head">
+            <div class="seg pill" id="pivotSeg" role="group">
+              <button id="btnPivotAuto" type="button" class="active" data-i18n="pivotAuto"></button>
+              <button id="btnPivotManual" type="button" data-i18n="pivotManual"></button>
+            </div>
+            <div class="hint" id="pivotHint"></div>
+          </div>
+          <div class="speed">
+            <label for="fpsSlider" data-i18n="speed"></label>
+            <input type="range" id="fpsSlider" min="4" max="30" step="1" value="10" />
+            <output id="fpsValText">10</output>
+          </div>
+        </div>
+
+        <div class="ctl-block">
+          <div class="h3row">
+            <h3 class="h3" data-i18n="looks"></h3>
+            <button id="btnGear" class="btn btn-icon btn-sm" type="button" aria-expanded="false" data-i18n-aria="settings" data-i18n-title="settings"><svg class="ic"><use href="#i-gear"/></svg></button>
+          </div>
+          <div id="lookRow" class="looks" role="listbox"></div>
+        </div>
+
+        <div class="ctl-block actions">
+          <button id="btnExportGif" class="btn btn-primary" type="button"><svg class="ic"><use href="#i-download"/></svg><span data-i18n="saveGif"></span></button>
+          <button id="btnExportVideo" class="btn btn-glass" type="button"><svg class="ic"><use href="#i-download"/></svg><span id="videoBtnText" data-i18n="saveVideo"></span></button>
+          <button id="btnShare" class="btn btn-glass hidden" type="button"><svg class="ic"><use href="#i-share"/></svg><span data-i18n="share"></span></button>
+        </div>
+        <div class="exportline">
+          <div class="prog"><div id="exportProg" class="prog-bar"></div></div>
+          <div id="exportStatusText" class="small"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= FOŤÁK ======================= -->
+  <section id="screenCamera" class="screen hidden">
+    <h1 class="h1" data-i18n="camTitle"></h1>
+    <div class="cards">
+      <div class="card glass" id="camStateCard">
+        <div class="card-row">
+          <div>
+            <div class="card-title" id="camStateTitle"></div>
+            <div class="small" id="camStateSub"></div>
+          </div>
+          <button id="btnCamRetry" class="btn btn-glass btn-sm" type="button"><svg class="ic"><use href="#i-refresh"/></svg><span data-i18n="retry"></span></button>
+        </div>
+        <!-- přehled čtyř čoček: stav modulů na liště s roztečí 20 mm, baterie a rozdíl začátku snímků (plní renderRig v app.js) -->
+        <div class="rig" id="camRig">
+          <div class="rig-bar" id="rigBar" role="list"></div>
+          <div class="rig-dim" aria-hidden="true"><span data-i18n="rigDim"></span><span data-i18n="rigDim"></span><span data-i18n="rigDim"></span></div>
+          <div class="gauge-row" id="gaugeRow">
+            <span class="gauge-l" data-i18n="metaBattery"></span>
+            <div class="gauge" role="img" id="gauge"><i id="gaugeFill"></i></div>
+            <span class="gauge-v" id="gaugeTxt"></span>
+          </div>
+          <div class="sync" id="rigSync">
+            <div class="sync-head"><span class="sync-t" data-i18n="syncTitle"></span><span class="sync-v" id="syncVal"></span></div>
+            <div class="sync-track" id="syncTrack"></div>
+            <div class="sync-scale"><span>0</span><span id="syncMax"></span></div>
+            <div class="help" data-i18n="syncHelp"></div>
+          </div>
+        </div>
+        <dl class="meta" id="camMeta"></dl>
+      </div>
+
+      <div class="card glass">
+        <div class="card-title" data-i18n="camSeries"></div>
+        <div class="small" data-i18n="camSeriesNote"></div>
+        <div class="row-actions">
+          <button id="btnPullLast" class="btn btn-primary btn-sm" type="button"><svg class="ic"><use href="#i-download"/></svg><span data-i18n="pullLast"></span></button>
+          <button id="btnPullAll" class="btn btn-glass btn-sm" type="button"><svg class="ic"><use href="#i-download"/></svg><span data-i18n="pullAll"></span></button>
+        </div>
+        <label class="check"><input type="checkbox" id="chkAutoPull" checked /><span data-i18n="autoPull"></span></label>
+        <ul id="camSeriesList" class="list"></ul>
+        <div class="row-actions">
+          <button id="btnDeleteCam" class="btn btn-danger btn-sm" type="button"><svg class="ic"><use href="#i-trash"/></svg><span data-i18n="deleteCam"></span></button>
+        </div>
+      </div>
+
+      <div class="card glass">
+        <div class="card-title" data-i18n="calibTitle"></div>
+        <div class="small" data-i18n="calibNote"></div>
+        <div class="row-actions">
+          <button id="btnOpenRigCal" class="btn btn-glass btn-sm" type="button" data-i18n="calibRig"></button>
+          <button id="btnOpenLensCal" class="btn btn-glass btn-sm" type="button" data-i18n="calibLens"></button>
+        </div>
+        <div class="small" id="calibState"></div>
+      </div>
+
+      <div class="card glass">
+        <div class="card-title" data-i18n="adminTitle"></div>
+        <div class="small" data-i18n="adminNote"></div>
+        <label class="field"><span data-i18n="pin"></span>
+          <input type="password" id="pinInput" autocomplete="off" inputmode="numeric" data-i18n-ph="pinPh" />
+        </label>
+        <div class="grid2">
+          <label class="field"><span data-i18n="wifiName"></span><input type="text" id="wifiSsidInput" autocomplete="off" maxlength="32" /></label>
+          <label class="field"><span data-i18n="wifiPass"></span><input type="text" id="wifiPassInput" autocomplete="off" maxlength="63" /></label>
+        </div>
+        <div class="row-actions"><button id="btnWifiSave" class="btn btn-glass btn-sm" type="button" data-i18n="wifiSave"></button></div>
+        <div class="small" id="wifiMsg"></div>
+        <div class="divider"></div>
+        <div class="card-title sub" data-i18n="fwTitle"></div>
+        <div class="row-actions">
+          <label class="btn btn-glass btn-sm" for="inputOtaBin"><svg class="ic"><use href="#i-upload"/></svg><span data-i18n="fwPick"></span></label>
+          <input type="file" id="inputOtaBin" accept=".bin" hidden />
+          <button id="btnPushOtaToEsp" class="btn btn-primary btn-sm" type="button" disabled data-i18n="fwSend"></button>
+        </div>
+        <div class="prog"><div id="otaProgressBar" class="prog-bar"></div></div>
+        <div class="small" id="cachedFwStatus"></div>
+        <div class="small" id="otaStatusLog"></div>
+      </div>
+
+      <div class="card glass">
+        <div class="card-title" data-i18n="connTitle"></div>
+        <label class="field"><span data-i18n="connAddr"></span><input type="text" id="espAddrInput" autocomplete="off" placeholder="http://192.168.4.1" /></label>
+        <div class="row-actions">
+          <button id="btnEspApply" class="btn btn-glass btn-sm" type="button" data-i18n="connApply"></button>
+          <button id="btnDevOpen" class="btn btn-ghost btn-sm" type="button"><svg class="ic"><use href="#i-code"/></svg><span data-i18n="devOpen"></span></button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= GALERIE ======================= -->
+  <section id="screenGallery" class="screen hidden">
+    <div class="g-head">
+      <h1 class="h1" data-i18n="galTitle"></h1>
+      <div class="g-count small" id="galleryCount"></div>
+    </div>
+    <div class="g-actions">
+      <div class="seg pill" id="saveFmtSeg" role="group">
+        <button type="button" id="saveFmt_gif" class="active">GIF</button>
+        <button type="button" id="saveFmt_mp4">MP4</button>
+        <button type="button" id="saveFmt_jpg" data-i18n="fmtOrig"></button>
+      </div>
+      <button id="btnSaveLast" class="btn btn-primary btn-sm" type="button"><svg class="ic"><use href="#i-download"/></svg><span data-i18n="saveLast"></span></button>
+      <button id="btnSaveAll" class="btn btn-glass btn-sm" type="button"><svg class="ic"><use href="#i-download"/></svg><span data-i18n="saveAll"></span></button>
+    </div>
+    <div class="exportline"><div class="prog"><div id="saveProg" class="prog-bar"></div></div><div id="saveStatusText" class="small"></div></div>
+    <div id="galleryGrid" class="gallery"></div>
+    <div id="galleryEmpty" class="empty-inline hidden"><p data-i18n="galEmpty"></p></div>
+  </section>
+</main>
+
+<nav class="tabbar" aria-label="Navigation">
+  <button type="button" id="tabStudio" class="tab active" data-go="studio"><svg class="ic"><use href="#i-wiggle"/></svg><span data-i18n="tabStudio"></span></button>
+  <button type="button" id="tabCamera" class="tab" data-go="camera"><svg class="ic"><use href="#i-camera"/></svg><span data-i18n="tabCamera"></span></button>
+  <button type="button" id="tabGallery" class="tab" data-go="gallery"><svg class="ic"><use href="#i-gallery"/></svg><span data-i18n="tabGallery"></span></button>
+</nav>
+
+<!-- ======================= ⚙ NASTAVENÍ ======================= -->
+<div id="scrim" class="scrim hidden"></div>
+<aside id="sheetSettings" class="sheet hidden" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+  <div class="sheet-grab"></div>
+  <div class="sheet-head"><h2 id="settingsTitle" class="h2" data-i18n="settings"></h2><button id="btnCloseSettings" class="btn btn-icon btn-sm" type="button" data-i18n-aria="close"><svg class="ic"><use href="#i-x"/></svg></button></div>
+  <div class="sheet-body">
+    <div class="group">
+      <h3 class="h3" data-i18n="gMotion"></h3>
+      <div class="ctl"><div class="ctl-top"><span data-i18n="holdLabel"></span><output id="holdValText"></output></div><input type="range" id="holdSlider" min="0" max="600" step="20" value="0" /><div class="help" data-i18n="holdHelp"></div></div>
+    </div>
+    <div class="group">
+      <h3 class="h3" data-i18n="gDepth"></h3>
+      <div class="seg pill wide" id="ktSeg" role="group"><button id="ktAuto" type="button" class="active" data-i18n="ktAuto"></button><button id="ktManual" type="button" data-i18n="ktManual"></button></div>
+      <div class="help" id="ktHelp"></div>
+      <div class="ctl" id="ktAutoCtl"><div class="ctl-top"><span data-i18n="ktAutoStrength"></span><output id="ktStrengthVal"></output></div><input type="range" id="ktStrengthSlider" min="0" max="5" step="0.1" value="1" /></div>
+      <div class="ctl hidden" id="ktManualCtl"><div class="ctl-top"><span data-i18n="ktManualStrength"></span><output id="keystoneValText"></output></div><input type="range" id="keystoneSlider" min="0" max="180" step="2" value="12" /></div>
+      <div class="ctl"><div class="ctl-top"><span data-i18n="k1Label"></span><output id="lensK1ValText"></output></div><input type="range" id="lensK1Slider" min="-30" max="30" step="1" value="0" /><div class="help" data-i18n="k1Help"></div></div>
+    </div>
+    <div class="group">
+      <h3 class="h3" data-i18n="gImage"></h3>
+      <label class="check"><input type="checkbox" id="chkAutoCrop" checked /><span data-i18n="autoCrop"></span></label>
+      <label class="check"><input type="checkbox" id="chkEqualize" checked /><span data-i18n="equalize"></span></label>
+      <label class="check"><input type="checkbox" id="chkRig" checked /><span data-i18n="useRig"></span></label>
+      <div class="ctl"><div class="ctl-top"><span data-i18n="exportSize"></span></div>
+        <select id="gifSizeSelect"><option value="480">480 × 360</option><option value="720">720 × 540</option><option value="1080">1080 × 810</option><option value="1440">1440 × 1080</option></select>
+        <div class="help" data-i18n="exportSizeHelp"></div></div>
+      <div class="ctl"><div class="ctl-top"><span data-i18n="hfovLabel"></span><output id="hfovValText"></output></div><input type="range" id="hfovSlider" min="40" max="140" step="1" value="66" /><div class="help" data-i18n="hfovHelp"></div></div>
+    </div>
+    <div class="group">
+      <h3 class="h3" data-i18n="gFine"></h3>
+      <div class="ctl"><div class="ctl-top"><span data-i18n="stepLabel"></span><output id="stepDxLabel"></output></div><input type="range" id="manualStepSlider" min="-180" max="180" step="0.5" value="0" /></div>
+      <div class="ctl nudge">
+        <select id="selectNudgeCam"><option value="0"></option><option value="2"></option><option value="3"></option></select>
+        <div class="nudge-pad">
+          <button class="btn btn-glass btn-sm btn-nudge" type="button" data-dx="-1" data-dy="0">◀</button>
+          <button class="btn btn-glass btn-sm btn-nudge" type="button" data-dx="0" data-dy="-1">▲</button>
+          <button class="btn btn-glass btn-sm btn-nudge" type="button" data-dx="0" data-dy="1">▼</button>
+          <button class="btn btn-glass btn-sm btn-nudge" type="button" data-dx="1" data-dy="0">▶</button>
+        </div>
+        <button id="btnResetNudge" class="btn btn-ghost btn-sm" type="button" data-i18n="resetNudge"></button>
+      </div>
+    </div>
+    <div class="group">
+      <h3 class="h3" data-i18n="calibTitle"></h3>
+      <div class="row-actions">
+        <button id="btnSetRigCal" class="btn btn-glass btn-sm" type="button" data-i18n="calibRig"></button>
+        <button id="btnSetLensCal" class="btn btn-glass btn-sm" type="button" data-i18n="calibLens"></button>
+        <button id="btnResetSettings" class="btn btn-ghost btn-sm" type="button" data-i18n="resetAll"></button>
+      </div>
+    </div>
+  </div>
+</aside>
+
+<!-- ======================= KALIBRACE ČOČKY ======================= -->
+<aside id="sheetLens" class="sheet hidden" role="dialog" aria-modal="true">
+  <div class="sheet-grab"></div>
+  <div class="sheet-head"><h2 class="h2" data-i18n="lensCalTitle"></h2><button id="btnCloseLens" class="btn btn-icon btn-sm" type="button" data-i18n-aria="close"><svg class="ic"><use href="#i-x"/></svg></button></div>
+  <div class="sheet-body">
+    <p class="small" data-i18n="lensCalHow"></p>
+    <div class="calview"><canvas id="lensCalCanvas" width="720" height="540"></canvas></div>
+    <div class="ctl"><div class="ctl-top"><span data-i18n="lensCalSlider"></span><output id="lensCalVal"></output></div><input type="range" id="lensCalSlider" min="-5" max="30" step="0.5" value="0" /></div>
+    <div class="row-actions">
+      <button id="btnLensCalPick" class="btn btn-glass btn-sm" type="button" data-i18n="calPickSeries"></button>
+      <button id="btnLensCalSave" class="btn btn-primary btn-sm" type="button" data-i18n="calSave"></button>
+    </div>
+    <div class="small" id="lensCalMsg"></div>
+  </div>
+</aside>
+
+<!-- ======================= KALIBRACE MODULU ======================= -->
+<aside id="sheetRig" class="sheet hidden" role="dialog" aria-modal="true">
+  <div class="sheet-grab"></div>
+  <div class="sheet-head"><h2 class="h2" data-i18n="rigCalTitle"></h2><button id="btnCloseRig" class="btn btn-icon btn-sm" type="button" data-i18n-aria="close"><svg class="ic"><use href="#i-x"/></svg></button></div>
+  <div class="sheet-body">
+    <p class="small" data-i18n="rigCalHow"></p>
+    <label class="field"><span data-i18n="rigDist"></span><input type="number" id="rigDist" min="20" max="300" step="1" inputmode="decimal" placeholder="50" /></label>
+    <div class="help" data-i18n="rigDistHelp"></div>
+    <div class="row-actions">
+      <button id="btnRigRun" class="btn btn-primary btn-sm" type="button" data-i18n="rigRun"></button>
+      <button id="btnRigPick" class="btn btn-glass btn-sm" type="button" data-i18n="calPickSeries"></button>
+    </div>
+    <div id="rigResult" class="rigres"></div>
+    <div class="row-actions"><button id="btnRigSave" class="btn btn-glass btn-sm" type="button" disabled data-i18n="calSave"></button><button id="btnRigClear" class="btn btn-ghost btn-sm" type="button" data-i18n="rigClear"></button></div>
+    <div class="small" id="rigMsg"></div>
+  </div>
+</aside>
+
+<!-- ======================= DEV PANEL ======================= -->
+<aside id="devPanel" class="sheet sheet-tall hidden" role="dialog" aria-modal="true">
+  <div class="sheet-grab"></div>
+  <div class="sheet-head"><h2 class="h2">Dev</h2><button id="btnCloseDev" class="btn btn-icon btn-sm" type="button" data-i18n-aria="close"><svg class="ic"><use href="#i-x"/></svg></button></div>
+  <div class="sheet-body">
+    <div class="group">
+      <h3 class="h3" data-i18n="devScene"></h3>
+      <div class="ctl"><div class="ctl-top"><span data-i18n="devSceneSel"></span></div>
+        <select id="selSimScene">
+          <option value="studio" data-i18n="scene_studio"></option>
+          <option value="room" data-i18n="scene_room"></option>
+          <option value="street" data-i18n="scene_street"></option>
+          <option value="classic" data-i18n="scene_classic"></option>
+        </select></div>
+      <label class="check"><input type="checkbox" id="chkSimSensor" checked /><span data-i18n="devSensorSim"></span></label>
+      <div class="row-actions">
+        <button id="btnSimShutter" class="btn btn-glass btn-sm" type="button" data-i18n="devNewScene"></button>
+        <button id="btnSimFlat" class="btn btn-glass btn-sm" type="button" data-i18n="devFlatTarget"></button>
+        <label class="btn btn-glass btn-sm" for="inputCustomPhotos" data-i18n="devUpload4"></label>
+        <input type="file" id="inputCustomPhotos" accept="image/*" multiple hidden />
+      </div>
+      <div class="row-actions">
+        <button id="btnDepthCup" class="btn btn-ghost btn-sm" type="button"></button>
+        <button id="btnDepthFace" class="btn btn-ghost btn-sm" type="button"></button>
+        <button id="btnDepthSign" class="btn btn-ghost btn-sm" type="button"></button>
+      </div>
+      <label class="check"><input type="checkbox" id="chkSimRigError" /><span data-i18n="devRigError"></span></label>
+    </div>
+    <div class="group">
+      <h3 class="h3" data-i18n="devView"></h3>
+      <label class="check"><input type="checkbox" id="chkShowBlueprint" /><span data-i18n="devBlueprint"></span></label>
+      <div class="ctl"><div class="ctl-top"><span data-i18n="devZoom"></span><output id="zoomValText">1.0×</output></div><input type="range" id="zoomSlider" min="1" max="2.4" step="0.1" value="1" /></div>
+      <div class="seg pill wide"><button id="btnLoopBoomerang" type="button" class="active" data-i18n="devBoomerang"></button><button id="btnLoopForward" type="button" data-i18n="devForward"></button></div>
+      <div class="ctl"><div class="ctl-top"><span data-i18n="devRawFrame"></span></div>
+        <select id="selectRawCam"><option value="">–</option><option value="0">1</option><option value="1">2</option><option value="2">3</option><option value="3">4</option></select></div>
+    </div>
+    <div class="group">
+      <h3 class="h3" data-i18n="devBattery"></h3>
+      <div class="ctl"><div class="ctl-top"><span data-i18n="devBatSim"></span><output id="simVoltLabel">3.98 V</output></div><input type="range" id="simBatVoltSlider" min="3.20" max="4.20" step="0.02" value="3.98" /></div>
+      <label class="check"><input type="checkbox" id="chkSimCharging" /><span data-i18n="devCharging"></span></label>
+    </div>
+    <div class="group">
+      <h3 class="h3" data-i18n="devCamera"></h3>
+      <div class="row-actions"><button id="btnEspMock" class="btn btn-glass btn-sm" type="button" data-i18n="devMock"></button><button id="btnMockShot" class="btn btn-glass btn-sm" type="button" data-i18n="devMockShot"></button></div>
+    </div>
+    <div class="group">
+      <h3 class="h3" data-i18n="devLog"></h3>
+      <div id="alignmentMatrixLog" class="log"></div>
+    </div>
+  </div>
+</aside>
+
+<div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+<script src="i18n.js"></script>
+<script src="scenes.js"></script>
+<script src="engine.js"></script>
+<script src="store.js"></script>
+<script src="camera.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

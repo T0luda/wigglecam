@@ -1,0 +1,8 @@
+{
+  "name": "WiggleCam 3D — HD Studio",
+  "short_name": "WiggleCam 3D",
+  "start_url": "/index.html",
+  "display": "standalone",
+  "background_color": "#0B0F19",
+  "theme_color": "#38BDF8"
+}
