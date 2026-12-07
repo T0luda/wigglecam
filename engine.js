@@ -1,5 +1,5 @@
 /* ============================================================================
- * WiggleCam 3D — engine v3.3  (bez DOM: jen vytváří <canvas>; UI je v app.js)
+ * Parallax — engine v3.3  (bez DOM: jen vytváří <canvas>; UI je v app.js)
  * Geometrie (W_i, W_i^-1, 120 pásů), hledání bodu (ZNCC), Auto-pivot, Auto/Manual lichoběžník, kalibrace, GIF89a
  * ========================================================================== */
 const W = 1440, H = 1080;                    // HD pracovní rozlišení (4:3). Fotky z foťáku (800x600) se zvětší, mobilní se zmenší.
@@ -26,6 +26,13 @@ const LOOK_PRESETS = {
   portrait: { fps: 8,  hold: 200, ks: 1.5, k1: 8 },
   deep:     { fps: 9,  hold: 120, ks: 3,   k1: 0 }
 };
+const FILM_LOOKS = {
+  original:   { label: 'Original',    con: 1.00, sat: 1.00, r: 1.00, g: 1.00, b: 1.00, lift: 0,  warm: 0,  mono: false, vig: 0.00 },
+  classic400: { label: 'Classic 400', con: 1.12, sat: 1.10, r: 1.06, g: 1.01, b: 0.91, lift: 7,  warm: 10, mono: false, vig: 0.16 },
+  flash800:   { label: 'Flash 800',   con: 1.24, sat: 1.16, r: 1.03, g: 1.00, b: 1.06, lift: -4, warm: -4, mono: false, vig: 0.28 },
+  sunfade:    { label: 'Sunfade',     con: 0.92, sat: 0.84, r: 1.09, g: 1.02, b: 0.86, lift: 18, warm: 14, mono: false, vig: 0.12 },
+  mono400:    { label: 'Mono 400',    con: 1.26, sat: 0.00, r: 1.00, g: 1.00, b: 1.00, lift: 4,  warm: 0,  mono: true,  vig: 0.22 }
+};
 const KS_MANUAL_PER_MULT = 12;               // v režimu Ručně odpovídá násobek 1 asi 12 % (typická scéna ve vzdálenosti ~2 m)
 
 const state = {
@@ -35,6 +42,7 @@ const state = {
   handheld: false,     // série z fotek z ruky => širší svislé hledání
   equalize: true,      // vyrovnat jas/barvy mezi kamerami (každý senzor má vlastní auto-expozici)
   eqApplied: false,
+  framesVer: 0,        // v3.5: číslo sady snímků (roste při každém setRawFrames); předvykreslené snímky se podle něj zahazují
   rigOn: true,         // použít kalibraci modulu (svislý posun, náklon a měřítko čoček)
   rig: null,           // { cams:[{dy,roll,scale}x4] } dy v px při šířce 800, roll v rad
   mode: 'play',
@@ -43,10 +51,11 @@ const state = {
   rawMatchedPoints: [0, 1, 2, 3].map(() => ({ x: 0, y: 0, score: 1 })),
   warpedMatchedPoints: [0, 1, 2, 3].map(() => ({ x: 0, y: 0 })),
   finalShifts: [0, 1, 2, 3].map(() => ({ dx: 0, dy: 0 })),
-  matchNote: '',       // kód: '' | 'flat' | 'weak' | 'ambiguous'   (text přidává UI podle jazyka)
+  matchNote: '',       // kód: '' | 'flat' | 'weak' | 'uneven' | 'ambiguous'   (text přidává UI podle jazyka)
   cropNote: '',        // kód: '' | 'small'
   stepDxEstimate: 0,
   ktMode: 'auto',      // 'auto' = fyzikální natočení podle změřeného kroku a čočky, 'manual' = pevná síla v %
+  ktShape: 'classic',  // v3.7: tvar lichoběžníku: 'classic' = původní rovnice (vodorovně 1 + 0,30·θ·x, výchozí: na rovnoběžné soustavě vychází lépe, viz test/keystone_compare.js), 'phys' = fyzikální homografie natočené kamery (1 − θ·x)
   autoMult: 1.0,       // Auto: násobek fyzikálně správného natočení
   keystoneStrength: 0.12,   // Ručně: pevná síla (1.0 = 100 %)
   k1User: 0.0,         // k1 podle presetu / posuvníku (v rovnici; posuvník ukazuje -k1)
@@ -54,6 +63,8 @@ const state = {
   lensK1: 0.0,         // k1 skutečně použité = k1Cal + k1User
   hfov: SIM_HFOV_DEG,  // vodorovný zorný úhel čočky (°)
   lookPreset: 'party',
+  filmLook: 'classic400',
+  filmStrength: 65,
   showBlueprint: false,
   autoCrop: true,
   safeBlueBox: { x: 0, y: 0, w: W, h: H },
@@ -107,7 +118,8 @@ function advanceTimeline(timestamp) {               // vrací true, když se zm�
 
 // ==========================================================================
 // 2. LICHOBĚŽNÍKOVÁ 3D TRANSFORMACE: PÁR ROVNIC W_i(x,y) A W_i^-1(u,v)
-//    Rovnice zůstávají tvoje (count 0.30, theta, k1); mění se jen, ODKUD se bere theta:
+//    Svislé měřítko 1 + θ·u a zakřivení k1 jsou tvoje; vodorovná složka je od v3.7 volitelná (ktCoef: fyzikální −1 nebo původní 0,30).
+//    Odkud se bere theta:
 //    Ručně: theta = (cam-1.5)*0.055*síla   (pevné procento, jako dřív)
 //    Auto : theta = (cam-1.5) * násobek * W*krok/(2 f^2)  = natočení, které by měly kamery při sbíhání k bodu v hloubce, kde je krok
 //           (krok = f*B/Z se změří shodou bodu, f plyne ze zorného úhlu čočky) => správně pro blízké i vzdálené scény
@@ -124,13 +136,17 @@ function getCamTheta(camIdx) {
   }
   return (camIdx - 1.5) * 0.055 * state.keystoneStrength;
 }
+// v3.7: vodorovná složka lichoběžníku. Natočení kamery o malý úhel kolem svislé osy je homografie: svislé měřítko 1 + θ·u (stejné v obou
+// tvarech) a vodorovně x -> x / (1 − θ·x), tj. koeficient −1. Původní rovnice měly +0,30 (opačné znaménko a asi třetinová síla).
+// Dopředná: u = x / (1 + c·θ·x); zpětná: x = u / (1 − c·θ·u) (přesná inverze); c = −1 (fyzikální) nebo 0,30 (původní).
+function ktCoef() { return state.ktShape === 'classic' ? 0.30 : -1; }
 function forwardWarpPoint(x, y, camIdx) {
   const theta = getCamTheta(camIdx);
   const k1 = state.lensK1;
   const hx = W / 2, hy = H / 2;
   const nx = (x - hx) / hx;
   const ny = (y - hy) / hy;
-  const denom = 1 + 0.30 * theta * nx;
+  const denom = 1 + ktCoef() * theta * nx;
   const nu = Math.abs(denom) > 0.001 ? (nx / denom) : nx;
   const scaleY = 1 + theta * nu + k1 * (nu * nu);
   const nv = ny * scaleY;
@@ -142,7 +158,7 @@ function inverseWarpPoint(u, v, camIdx) {
   const hx = W / 2, hy = H / 2;
   const nu = (u - hx) / hx;
   const nv = (v - hy) / hy;
-  const denom = 1 - 0.30 * theta * nu;
+  const denom = 1 - ktCoef() * theta * nu;
   const nx = Math.abs(denom) > 0.001 ? (nu / denom) : nu;
   const scaleY = 1 + theta * nu + k1 * (nu * nu);
   const ny = Math.abs(scaleY) > 0.001 ? (nv / scaleY) : nv;
@@ -157,7 +173,7 @@ function isIdentityWarp() { return Math.abs(getCamTheta(3)) < AUTO_KT_IDENTITY &
 // Platná oblast deformovaného snímku (lichoběžník se šikmými stěnami): sloupce uMin..uMax a výška ve sloupci u.
 // Okraje pásů se kreslí přesně; svislé měřítko je v rámci pásu konstantní => rezerva "margin" pro ořez.
 function warpValidInfo(cam) {
-  const theta = getCamTheta(cam), k1 = state.lensK1, a = 0.30 * theta, hx = W / 2;
+  const theta = getCamTheta(cam), k1 = state.lensK1, a = ktCoef() * theta, hx = W / 2;
   let uMin = Infinity, uMax = -Infinity, maxSlope = 0, prev = null;
   for (let u = 0; u < W; u++) {
     const nu = (u + 0.5 - hx) / hx;
@@ -320,6 +336,49 @@ function drawBlueprint(ctx, cam) {
   ctx.fillText('Cam ' + (cam + 1) + (cam === REF_CAM ? ' (ref)' : ''), 12 * S, 18 * S);
 }
 
+function applyFilmLook(ctx, outW, outH) {
+  const name = state.filmLook || 'original';
+  const amt = Math.max(0, Math.min(1, (state.filmStrength == null ? 65 : state.filmStrength) / 100));
+  const f = FILM_LOOKS[name];
+  if (!f || name === 'original' || amt <= 0.005) return;
+  const img = ctx.getImageData(0, 0, outW, outH), d = img.data;
+  const con = 1 + (f.con - 1) * amt;
+  const sat = 1 + (f.sat - 1) * amt;
+  const rm = 1 + (f.r - 1) * amt, gm = 1 + (f.g - 1) * amt, bm = 1 + (f.b - 1) * amt;
+  const lift = f.lift * amt, warm = f.warm * amt;
+  for (let i = 0; i < d.length; i += 4) {
+    let r = d[i], g = d[i + 1], b = d[i + 2];
+    r = (r - 128) * con + 128 + lift;
+    g = (g - 128) * con + 128 + lift;
+    b = (b - 128) * con + 128 + lift;
+    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    if (f.mono) {
+      r = r + (lum - r) * amt;
+      g = g + (lum - g) * amt;
+      b = b + (lum - b) * amt;
+    } else {
+      r = lum + (r - lum) * sat;
+      g = lum + (g - lum) * sat;
+      b = lum + (b - lum) * sat;
+    }
+    r = r * rm + warm * 0.45;
+    g = g * gm + warm * 0.15;
+    b = b * bm - warm * 0.35;
+    d[i]     = r < 0 ? 0 : (r > 255 ? 255 : r);
+    d[i + 1] = g < 0 ? 0 : (g > 255 ? 255 : g);
+    d[i + 2] = b < 0 ? 0 : (b > 255 ? 255 : b);
+  }
+  ctx.putImageData(img, 0, 0);
+  if (f.vig > 0) {
+    const v = f.vig * amt;
+    const grd = ctx.createRadialGradient(outW * 0.5, outH * 0.48, outW * 0.26, outW * 0.5, outH * 0.5, outW * 0.72);
+    grd.addColorStop(0, 'rgba(0,0,0,0)');
+    grd.addColorStop(1, 'rgba(10,8,6,' + v.toFixed(3) + ')');
+    ctx.fillStyle = grd;
+    ctx.fillRect(0, 0, outW, outH);
+  }
+}
+
 function renderCropTo(ctx, cam, outW, outH) {             // výřez ve zvolené velikosti (GIF, video, plátno)
   ctx.fillStyle = '#05070B';
   ctx.fillRect(0, 0, outW, outH);
@@ -329,6 +388,7 @@ function renderCropTo(ctx, cam, outW, outH) {             // výřez ve zvolené
   } else {
     drawWarpedStrips(ctx, cam, { k: outW / W, tx: 0, ty: 0, x0: 0, x1: outW });
   }
+  applyFilmLook(ctx, outW, outH);
 }
 function renderFrame(ctx, camIdx, w, h) {                  // vykreslí výřez (nebo nákres) snímku camIdx do ctx o velikosti w x h
   if (!state.rawFrames[camIdx]) return;
@@ -338,6 +398,55 @@ function renderFrame(ctx, camIdx, w, h) {                  // vykreslí výřez 
   } else {
     renderCropTo(ctx, camIdx, w, h);
   }
+}
+
+// v3.5: PŘEDVYKRESLENÍ. Deformace + ořez jsou 120 pásů na snímek (pod 4x zpomalením procesoru ~140 ms), takže přehrávání při 10+ fps sekalo.
+// Hotový snímek (hlavní plátno W x H) se vykreslí jednou, přehrávání pak jen kopíruje plátno. Podpis (posuny, natočení, k1, ořez, sada snímků) hlídá,
+// kdy je potřeba nový; zbylé snímky se dopočítají na pozadí po každé změně, jakmile se parametry na chvíli ustálí.
+const warpCache = { sig: '', canvases: [null, null, null, null], timer: null };
+function warpCacheSig() {
+  const f = (v) => Math.round(v * 1000) / 1000, bb = state.safeBlueBox;
+  const parts = [state.framesVer, state.autoCrop ? 1 : 0, Math.round(state.lensK1 * 1e5), state.ktShape, state.filmLook || 'original', Math.round(state.filmStrength || 0), bb ? [f(bb.x), f(bb.y), f(bb.w), f(bb.h)].join(',') : '-'];
+  for (let c = 0; c < 4; c++) { const sh = state.finalShifts[c] || { dx: 0, dy: 0 }; parts.push(f(sh.dx) + ',' + f(sh.dy) + ',' + Math.round(getCamTheta(c) * 1e6)); }
+  return parts.join('|');
+}
+function warpCacheCheck() {                          // podpis se změnil => dosavadní předvykreslené snímky už neplatí
+  const sg = warpCacheSig();
+  if (sg !== warpCache.sig) { warpCache.sig = sg; warpCache.canvases = [null, null, null, null]; }
+}
+function invalidateWarpCache() { warpCache.sig = ''; warpCache.canvases = [null, null, null, null]; clearTimeout(warpCache.timer); warpCache.timer = null; }
+function cachedWarpedCanvas(cam) {
+  warpCacheCheck();
+  if (!state.rawFrames[cam]) return null;
+  let c = warpCache.canvases[cam];
+  if (!c) {
+    c = document.createElement('canvas'); c.width = W; c.height = H;
+    renderCropTo(c.getContext('2d'), cam, W, H);
+    warpCache.canvases[cam] = c;
+  }
+  if (warpCache.canvases.some((x, i) => !x && state.rawFrames[i])) scheduleWarpPrewarm();
+  return c;
+}
+function scheduleWarpPrewarm() {                      // dopočítá chybějící snímky po jednom (každý v samostatné úloze), až se parametry 200 ms nemění
+  clearTimeout(warpCache.timer);
+  warpCache.timer = setTimeout(async () => {
+    warpCache.timer = null;
+    for (let c = 0; c < 4; c++) {
+      warpCacheCheck();
+      if (!state.rawFrames[c] || warpCache.canvases[c]) continue;
+      const sg = warpCache.sig;
+      const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+      renderCropTo(cv.getContext('2d'), c, W, H);
+      if (warpCacheSig() === sg) warpCache.canvases[c] = cv;       // mezitím se nic nezměnilo
+      await new Promise((res) => setTimeout(res, 0));
+    }
+  }, 200);
+}
+function renderFrameCached(ctx, camIdx) {              // hlavní plátno W x H (přehrávání); nákres v Dev panelu jde dál přímo přes renderFrame
+  if (!state.rawFrames[camIdx]) return;
+  if (state.showBlueprint && !state.recording) { renderFrame(ctx, camIdx, W, H); return; }
+  const c = cachedWarpedCanvas(camIdx);
+  if (c) ctx.drawImage(c, 0, 0);
 }
 
 // ==========================================================================
@@ -471,6 +580,15 @@ function matchPivot(gray, px, py, opt) {
   return res;
 }
 
+// v3.5: fotky z ruky nemají mezi snímky stejný krok (a při špatném pořadí souborů ani stejný směr); pozadí pak při přehrávání poskakuje.
+// Měří se posun bodu mezi sousedními snímky: liší se víc než o max(8 px při 800 px šířky, 35 % průměru) nebo míří jinam => 'uneven'.
+function stepsUneven(points) {
+  const d = [points[1].x - points[0].x, points[2].x - points[1].x, points[3].x - points[2].x];
+  const mean = (d[0] + d[1] + d[2]) / 3, dev = Math.max(Math.abs(d[0] - mean), Math.abs(d[1] - mean), Math.abs(d[2] - mean));
+  const mixed = Math.abs(mean) > 3 * S && d.some((v) => Math.abs(v) > 3 * S && v * mean < 0);
+  return mixed || dev > Math.max(8 * S, 0.35 * Math.abs(mean));
+}
+
 function findRedPointAcross4Frames(pivX, pivY) {
   if (state.rawFrames.length < 4 || state.grayFrames.length < 4) return null;
   const px = Math.max(0, Math.min(W - 1, Math.round(pivX)));
@@ -479,7 +597,7 @@ function findRedPointAcross4Frames(pivX, pivY) {
   const r = matchPivot(state.grayFrames, px, py, state.handheld ? HANDHELD_OPTS : null);
   state.rawMatchedPoints = r.points;
   state.stepDxEstimate = r.step;
-  state.matchNote = r.flat ? 'flat' : (r.weak ? 'weak' : (r.ambiguous ? 'ambiguous' : ''));
+  state.matchNote = r.flat ? 'flat' : (r.weak ? 'weak' : (state.handheld && stepsUneven(r.points) ? 'uneven' : (r.ambiguous ? 'ambiguous' : '')));
   if (engineHooks.onMatch) engineHooks.onMatch(r);
   rebuildWarpedCanvasesAndShifts();
   return r;
@@ -489,17 +607,15 @@ function findRedPointAcross4Frames(pivX, pivY) {
 // (celá mřížka až když tam nic spolehlivého není). Spolehlivé vzorky se seřadí od nejbližšího (největší krok) a seskupí podle
 // hloubky; vybere se nejbližší skupina s aspoň AUTO_PIVOT_MIN_SAMPLES členy (ne osamělý bod v popředí ani pozadí). V ní se vezme
 // vzorek v prostřední hloubce nejblíž středu záběru. Nic spolehlivého: nejlépe shodný vzorek, jinak střed.
-function findAutoPivot(gray) {
-  gray = gray || state.grayFrames;
-  const cols = 7, rows = 5, cand = [], others = [0, 1, 2, 3].filter((c) => c !== REF_CAM);
-  for (let j = 0; j < rows; j++) {
-    for (let i = 0; i < cols; i++) {
-      const px = Math.round(W * (0.2 + 0.6 * i / (cols - 1))), py = Math.round(H * (0.22 + 0.56 * j / (rows - 1)));
-      const r = matchPivot(gray, px, py, state.handheld ? HANDHELD_OPTS : null);
-      const sc = Math.min.apply(null, others.map((c) => r.points[c].score));
-      cand.push({ x: px, y: py, step: r.step, score: sc, flat: r.flat, central: i >= 1 && i <= cols - 2 && j >= 1 && j <= rows - 2, ok: !r.flat && !r.weak && !r.ambiguous });
-    }
-  }
+const AUTO_COLS = 7, AUTO_ROWS = 5;
+function autoPivotCandidate(gray, i, j) {           // jeden vzorek mřížky (sloupec i, řádek j): shoda přes čtyři snímky
+  const others = [0, 1, 2, 3].filter((c) => c !== REF_CAM);
+  const px = Math.round(W * (0.2 + 0.6 * i / (AUTO_COLS - 1))), py = Math.round(H * (0.22 + 0.56 * j / (AUTO_ROWS - 1)));
+  const r = matchPivot(gray, px, py, state.handheld ? HANDHELD_OPTS : null);
+  const sc = Math.min.apply(null, others.map((c) => r.points[c].score));
+  return { x: px, y: py, step: r.step, score: sc, flat: r.flat, central: i >= 1 && i <= AUTO_COLS - 2 && j >= 1 && j <= AUTO_ROWS - 2, ok: !r.flat && !r.weak && !r.ambiguous };
+}
+function autoPivotChoose(cand) {                    // z vzorků vybere bod (čistá funkce)
   const choose = (pool) => {
     const good = pool.filter((c) => c.ok).sort((a, b) => Math.abs(b.step) - Math.abs(a.step));   // nejbližší první
     const groups = [];
@@ -520,6 +636,29 @@ function findAutoPivot(gray) {
   const rest = cand.filter((c) => !c.flat).sort((a, b) => b.score - a.score);
   if (rest.length) return { x: rest[0].x, y: rest[0].y, step: rest[0].step, n: 0, group: 0, fallback: true };
   return { x: Math.round(W / 2), y: Math.round(H / 2), step: 0, n: 0, group: 0, fallback: true };
+}
+function findAutoPivot(gray) {                      // synchronně (testy, Node); aplikace používá findAutoPivotAsync
+  gray = gray || state.grayFrames;
+  const cand = [];
+  for (let j = 0; j < AUTO_ROWS; j++) for (let i = 0; i < AUTO_COLS; i++) cand.push(autoPivotCandidate(gray, i, j));
+  return autoPivotChoose(cand);
+}
+// v3.5: totéž po částech. Mezi vzorky se vrací řízení prohlížeči (po ~24 ms práce), takže stránka nezamrzne (dřív 1-5 s v kuse na telefonu)
+// a jde ukazovat postup. opts = { onProgress(hotovo, celkem), cancelled(): true => hledání se přeruší a vrátí null, sliceMs }
+async function findAutoPivotAsync(gray, opts) {
+  gray = gray || state.grayFrames;
+  const o = opts || {}, cand = [], total = AUTO_COLS * AUTO_ROWS, slice = o.sliceMs || 24;
+  let last = Date.now();
+  for (let j = 0; j < AUTO_ROWS; j++) {
+    for (let i = 0; i < AUTO_COLS; i++) {
+      if (o.cancelled && o.cancelled()) return null;
+      cand.push(autoPivotCandidate(gray, i, j));
+      if (o.onProgress) o.onProgress(cand.length, total);
+      if (Date.now() - last >= slice) { await new Promise((res) => setTimeout(res, 0)); last = Date.now(); }
+    }
+  }
+  if (o.cancelled && o.cancelled()) return null;
+  return autoPivotChoose(cand);
 }
 
 // ==========================================================================
@@ -590,6 +729,7 @@ function setRawFrames(canvases, opts) {
     for (let c = 0; c < 4; c++) if (c !== REF_CAM) state.rawFrames[c] = equalizedCopy(rectified[c], rgba[c], stats[c], stats[REF_CAM]);
   }
   state.eqApplied = state.rawFrames.some((f, i) => f !== rectified[i]);
+  state.framesVer++;
 }
 // Odhad kalibrace modulu ze série vyfocené na ROVNÝ TEXTUROVANÝ povrch (noviny, zeď s omítkou) z 30-80 cm.
 // U rovnoběžných kamer je svislá paralaxa nulová bez ohledu na hloubku => y_ref - y_c = c0 + c1*X + c2*Y (X,Y od středu) jde fitovat

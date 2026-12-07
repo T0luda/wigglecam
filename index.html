@@ -3,11 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="color-scheme" content="dark" />
-  <meta name="theme-color" content="#141516" />
+  <meta name="color-scheme" content="light" />
+  <meta name="theme-color" content="#F5F5F3" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-title" content="Wigglecam" />
-  <title>Wigglecam</title>
+  <meta name="apple-mobile-web-app-title" content="Parallax" />
+  <title>Parallax Studio</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="icon.svg" />
@@ -17,9 +17,18 @@
 <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
   <defs>
     <symbol id="i-gear" viewBox="0 0 24 24"><path id="gearPath" d="" /><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
+    <symbol id="i-dots" viewBox="0 0 24 24"><circle cx="6.5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="17.5" cy="12" r="1.4" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-looks" viewBox="0 0 24 24"><circle cx="12" cy="9" r="4.2"/><circle cx="9.2" cy="14.2" r="4.2"/><circle cx="14.8" cy="14.2" r="4.2"/></symbol>
+    <symbol id="i-frames" viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="12" rx="2.2"/><path d="M7.5 4.2h9"/></symbol>
+    <symbol id="i-loop" viewBox="0 0 24 24"><path d="M4 12h16M7.5 8.5 4 12l3.5 3.5M16.5 8.5 20 12l-3.5 3.5"/></symbol>
+    <symbol id="i-speed" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 12l4-3.2M8.2 15.5h7.6"/></symbol>
+    <symbol id="i-align" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="2" fill="currentColor" stroke="none"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21"/></symbol>
+    <symbol id="i-contrast" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 0 0 17z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-chev-ud" viewBox="0 0 24 24"><path d="M8.5 9.5 12 6l3.5 3.5M8.5 14.5 12 18l3.5-3.5"/></symbol>
     <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3.2 3 3.2 15 0 18M12 3c-3.2 3-3.2 15 0 18"/></symbol>
     <symbol id="i-battery" viewBox="0 0 24 24"><rect x="2.5" y="7" width="16.5" height="10" rx="2.4"/><path d="M21.5 10.5v3"/></symbol>
-    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v10M8.2 10.4 12 14.2l3.8-3.8M5 14.5v3.2A1.8 1.8 0 0 0 6.8 19.5h10.4a1.8 1.8 0 0 0 1.8-1.8v-3.2"/></symbol>
     <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V5M7.5 9.5 12 5l4.5 4.5M5 19.5h14"/></symbol>
     <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 15V4M8 7.5l4-4 4 4M6 11.5v7A1.5 1.5 0 0 0 7.5 20h9a1.5 1.5 0 0 0 1.5-1.5v-7"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l.8 12.2A1.5 1.5 0 0 0 8.8 20.5h6.4a1.5 1.5 0 0 0 1.5-1.3L17.5 7M10 11v5.5M14 11v5.5"/></symbol>
@@ -36,17 +45,21 @@
 </svg>
 
 <header class="top">
-  <div class="brand">
-    <svg class="mark" viewBox="0 0 40 12" aria-hidden="true"><circle cx="5" cy="6" r="3.6"/><circle cx="15" cy="6" r="3.6"/><circle cx="25" cy="6" r="3.6" class="on"/><circle cx="35" cy="6" r="3.6"/></svg>
-    <span class="wordmark" id="wordmark">Wigglecam</span>
+  <div class="top-left">
+    <button id="btnTopBack" class="circle-btn" type="button" aria-label="Back"><svg class="ic"><use href="#i-back"/></svg></button>
+    <button id="chipConn" class="chip" type="button" data-go="camera"><i id="connDot" class="dot"></i><span id="connText"></span></button>
+  </div>
+  <div class="top-center">
+    <span id="topTitle" class="top-title">Studio</span>
+    <span class="wordmark hidden" id="wordmark">Parallax</span>
   </div>
   <div class="top-right">
-    <button id="chipConn" class="chip" type="button" data-go="camera"><i id="connDot" class="dot"></i><span id="connText"></span></button>
     <div id="batPill" class="chip bat-ok" title="">
       <svg class="ic" viewBox="0 0 24 24"><use href="#i-battery"/><rect id="batFill" x="4.6" y="9.1" width="12" height="5.8" rx="1" class="fillrect"/></svg>
       <span id="batPercentText">–</span>
     </div>
-    <button id="btnLang" class="chip chip-btn" type="button" data-i18n-title="langSwitch" data-i18n-aria="langSwitch"><svg class="ic"><use href="#i-globe"/></svg><span id="langText">CZ</span></button>
+    <button id="btnLang" class="chip chip-btn" type="button" data-i18n-title="langSwitch" data-i18n-aria="langSwitch"><span id="langText">CZ</span></button>
+    <button id="btnGear" class="circle-btn circle-accent" type="button" aria-expanded="false" data-i18n-aria="settings" data-i18n-title="settings"><svg class="ic"><use href="#i-dots"/></svg></button>
   </div>
 </header>
 
@@ -63,7 +76,10 @@
           </div>
           <div id="pivotMarker" class="ring hidden"></div>
           <div id="loupeContainer" class="loupe hidden"><canvas id="loupeCanvas" width="144" height="144"></canvas><div class="crosshair"></div></div>
-          <div class="v-bottom"><div id="lensBar" class="lensbar glass"><i></i><i></i><i></i><i></i></div></div>
+          <div class="v-bottom">
+            <div id="lensBar" class="lensbar glass"><i></i><i></i><i></i><i></i></div>
+            <div class="brand-badge" aria-hidden="true"><span>P</span></div>
+          </div>
           <div id="emptyState" class="empty">
             <div class="empty-card glass">
               <h2 data-i18n="emptyTitle"></h2>
@@ -73,43 +89,107 @@
                 <label class="btn btn-glass" for="inputCustomPhotos"><svg class="ic"><use href="#i-upload"/></svg><span data-i18n="emptyUpload"></span></label>
                 <button class="btn btn-ghost" type="button" id="btnEmptyDemo" data-i18n="emptyDemo"></button>
               </div>
+              <p class="help up-help" data-i18n="uploadHelp"></p>
             </div>
           </div>
         </div>
-        <div class="strip-row">
-          <div id="frameStrip" class="strip" aria-label="Frames"></div>
-          <div class="strip-meta" id="stripMeta"></div>
-        </div>
+        <div class="small fw-warn spread-note hidden" id="spreadNote" aria-live="polite"></div>
       </div>
 
       <div class="studio-controls">
-        <div class="ctl-block">
-          <div class="ctl-head">
-            <div class="seg pill" id="pivotSeg" role="group">
-              <button id="btnPivotAuto" type="button" class="active" data-i18n="pivotAuto"></button>
-              <button id="btnPivotManual" type="button" data-i18n="pivotManual"></button>
+        <!-- Contextual panel switched by the 5 Studio tool icons -->
+        <div class="tool-stage">
+          <!-- 1. LOOKS (film color pills + intensity slider, default like mockup) -->
+          <div class="tool-pane" data-pane="looks">
+            <div id="filmRow" class="film-row" role="listbox" aria-label="Film looks"></div>
+            <div class="slider-row">
+              <svg class="ic slider-ic" aria-hidden="true"><use href="#i-contrast"/></svg>
+              <input type="range" id="filmStrengthSlider" min="0" max="100" step="1" value="65" aria-label="Look intensity" />
+              <output id="filmStrengthVal">65</output>
+            </div>
+          </div>
+
+          <!-- 2. FRAMES (4 thumbnails + tap-to-pin) -->
+          <div class="tool-pane hidden" data-pane="frames">
+            <div class="strip-row">
+              <div id="frameStrip" class="strip" aria-label="Frames"></div>
+              <div class="strip-meta" id="stripMeta"></div>
+            </div>
+          </div>
+
+          <!-- 3. LOOP (boomerang / forward + motion presets) -->
+          <div class="tool-pane hidden" data-pane="loop">
+            <div class="loop-head">
+              <div class="seg pill wide">
+                <button id="btnLoopBoomerang2" type="button" class="active" data-i18n="devBoomerang"></button>
+                <button id="btnLoopForward2" type="button" data-i18n="devForward"></button>
+              </div>
+            </div>
+            <div id="lookRow" class="looks" role="listbox"></div>
+          </div>
+
+          <!-- 4. SPEED (fps slider) -->
+          <div class="tool-pane hidden" data-pane="speed">
+            <div class="slider-row">
+              <svg class="ic slider-ic" aria-hidden="true"><use href="#i-speed"/></svg>
+              <input type="range" id="fpsSlider" min="4" max="30" step="1" value="10" aria-label="Speed" />
+              <output id="fpsValText">10 fps</output>
+            </div>
+          </div>
+
+          <!-- 5. ALIGN (Auto / Manual pivot + quick settings) -->
+          <div class="tool-pane hidden" data-pane="align">
+            <div class="ctl-head">
+              <div class="seg pill" id="pivotSeg" role="group">
+                <button id="btnPivotAuto" type="button" class="active" data-i18n="pivotAuto"></button>
+                <button id="btnPivotManual" type="button" data-i18n="pivotManual"></button>
+              </div>
+              <button id="btnOpenMoreSettings" class="btn btn-glass btn-sm" type="button" data-i18n="moreOptions"></button>
             </div>
             <div class="hint" id="pivotHint"></div>
-          </div>
-          <div class="speed">
-            <label for="fpsSlider" data-i18n="speed"></label>
-            <input type="range" id="fpsSlider" min="4" max="30" step="1" value="10" />
-            <output id="fpsValText">10</output>
+            <div class="prog" aria-hidden="true"><div id="pivotProgBar" class="prog-bar"></div></div>
           </div>
         </div>
 
-        <div class="ctl-block">
-          <div class="h3row">
-            <h3 class="h3" data-i18n="looks"></h3>
-            <button id="btnGear" class="btn btn-icon btn-sm" type="button" aria-expanded="false" data-i18n-aria="settings" data-i18n-title="settings"><svg class="ic"><use href="#i-gear"/></svg></button>
-          </div>
-          <div id="lookRow" class="looks" role="listbox"></div>
+        <!-- 5-Icon Studio Tool Bar (matching mockup) -->
+        <div class="tool-bar" role="tablist" aria-label="Studio tools">
+          <button type="button" class="tool-btn active" data-tool="looks" aria-pressed="true">
+            <svg class="ic"><use href="#i-looks"/></svg>
+            <span data-i18n="toolLooks">Looks</span>
+          </button>
+          <button type="button" class="tool-btn" data-tool="frames" aria-pressed="false">
+            <svg class="ic"><use href="#i-frames"/></svg>
+            <span data-i18n="toolFrames">Frames</span>
+          </button>
+          <button type="button" class="tool-btn" data-tool="loop" aria-pressed="false">
+            <svg class="ic"><use href="#i-loop"/></svg>
+            <span data-i18n="toolLoop">Loop</span>
+          </button>
+          <button type="button" class="tool-btn" data-tool="speed" aria-pressed="false">
+            <svg class="ic"><use href="#i-speed"/></svg>
+            <span data-i18n="toolSpeed">Speed</span>
+          </button>
+          <button type="button" class="tool-btn" data-tool="align" aria-pressed="false">
+            <svg class="ic"><use href="#i-align"/></svg>
+            <span data-i18n="toolAlign">Align</span>
+          </button>
         </div>
 
-        <div class="ctl-block actions">
-          <button id="btnExportGif" class="btn btn-primary" type="button"><svg class="ic"><use href="#i-download"/></svg><span data-i18n="saveGif"></span></button>
-          <button id="btnExportVideo" class="btn btn-glass" type="button"><svg class="ic"><use href="#i-download"/></svg><span id="videoBtnText" data-i18n="saveVideo"></span></button>
-          <button id="btnShare" class="btn btn-glass hidden" type="button"><svg class="ic"><use href="#i-share"/></svg><span data-i18n="share"></span></button>
+        <!-- Primary Studio Export Bar (matching mockup: [GIF ↕] [⬇ Save to Photos] [Share]) -->
+        <div class="studio-savebar">
+          <button id="btnExportFmt" class="fmt-btn" type="button" aria-label="Export format">
+            <span id="exportFmtText">GIF</span>
+            <svg class="ic sm-ic"><use href="#i-chev-ud"/></svg>
+          </button>
+          <button id="btnStudioSave" class="save-btn" type="button">
+            <svg class="ic"><use href="#i-download"/></svg>
+            <span data-i18n="saveToPhotos">Save to Photos</span>
+          </button>
+          <button id="btnShare" class="share-btn" type="button" data-i18n-aria="share" data-i18n-title="share">
+            <svg class="ic"><use href="#i-share"/></svg>
+          </button>
+          <button id="btnExportGif" class="hidden" type="button" aria-hidden="true"></button>
+          <button id="btnExportVideo" class="hidden" type="button" aria-hidden="true"><span id="videoBtnText"></span></button>
         </div>
         <div class="exportline">
           <div class="prog"><div id="exportProg" class="prog-bar"></div></div>
@@ -148,6 +228,29 @@
           </div>
         </div>
         <dl class="meta" id="camMeta"></dl>
+        <div class="small fw-warn hidden" id="camWarn" aria-live="polite"></div>
+        <div class="help" data-i18n="wifiIdleHelp"></div>
+      </div>
+
+      <!-- v3.7: ovládání foťáku z telefonu: blesk za běhu, vzdálená spoušť se samospouští, jednorázový náhled z čočky 1 -->
+      <div class="card glass" id="ctlCard">
+        <div class="card-title" data-i18n="ctlTitle"></div>
+        <label class="check"><input type="checkbox" id="chkFlash" /><span data-i18n="flashLabel"></span></label>
+        <div class="help" id="flashHelp"></div>
+        <div class="card-title sub" data-i18n="shootLabel"></div>
+        <div class="row-actions">
+          <button id="btnShootNow" class="btn btn-primary btn-sm" type="button"><svg class="ic"><use href="#i-camera"/></svg><span data-i18n="shootNow"></span></button>
+          <button id="btnShoot3" class="btn btn-glass btn-sm" type="button"></button>
+          <button id="btnShoot10" class="btn btn-glass btn-sm" type="button"></button>
+          <button id="btnShootCancel" class="btn btn-danger btn-sm hidden" type="button" data-i18n="shootCancel"></button>
+        </div>
+        <div class="small" id="shootState" aria-live="polite"></div>
+        <div class="help" data-i18n="shootHelp"></div>
+        <div class="card-title sub" data-i18n="previewLabel"></div>
+        <div class="row-actions"><button id="btnPreview" class="btn btn-glass btn-sm" type="button"><svg class="ic"><use href="#i-refresh"/></svg><span id="previewBtnText" data-i18n="previewBtn"></span></button></div>
+        <div class="preview-box hidden" id="previewBox"><img id="previewImg" alt="" /></div>
+        <div class="small" id="previewMsg" aria-live="polite"></div>
+        <div class="help" data-i18n="previewHelp"></div>
       </div>
 
       <div class="card glass">
@@ -188,14 +291,42 @@
         <div class="small" id="wifiMsg"></div>
         <div class="divider"></div>
         <div class="card-title sub" data-i18n="fwTitle"></div>
-        <div class="row-actions">
-          <label class="btn btn-glass btn-sm" for="inputOtaBin"><svg class="ic"><use href="#i-upload"/></svg><span data-i18n="fwPick"></span></label>
-          <input type="file" id="inputOtaBin" accept=".bin" hidden />
-          <button id="btnPushOtaToEsp" class="btn btn-primary btn-sm" type="button" disabled data-i18n="fwSend"></button>
+        <div class="small" data-i18n="fwNote"></div>
+        <div class="small fw-vers" id="fwVersions" aria-live="polite"></div>
+        <div class="small fw-warn hidden" id="fwVersionHint"></div>
+        <label class="check"><input type="checkbox" id="chkFwModeAny" /><span data-i18n="fwModeAny"></span></label>
+        <!-- v3.6: dvě části foťáku mají každá svůj firmware: foťák (hlavní modul, čočka 1) a moduly čoček 2 až 4 (jdou přes foťák po SPI) -->
+        <div class="fw-part">
+          <div class="fw-head" data-i18n="fwMasterTitle"></div>
+          <div class="row-actions">
+            <label class="btn btn-glass btn-sm" for="inputOtaBin"><svg class="ic"><use href="#i-upload"/></svg><span data-i18n="fwPick"></span></label>
+            <input type="file" id="inputOtaBin" accept=".bin" hidden />
+            <button id="btnPushOtaToEsp" class="btn btn-primary btn-sm" type="button" disabled data-i18n="fwSend"></button>
+          </div>
+          <div class="prog"><div id="otaProgressBar" class="prog-bar"></div></div>
+          <div class="small" id="cachedFwStatus"></div>
+          <div class="small" id="otaStatusLog" aria-live="polite"></div>
         </div>
-        <div class="prog"><div id="otaProgressBar" class="prog-bar"></div></div>
-        <div class="small" id="cachedFwStatus"></div>
-        <div class="small" id="otaStatusLog"></div>
+        <div class="fw-part">
+          <div class="fw-head" data-i18n="sfwTitle"></div>
+          <div class="small" data-i18n="sfwNote"></div>
+          <div class="fw-mods" role="group" data-i18n-aria="sfwMods">
+            <label class="check"><input type="checkbox" id="chkSlaveFw0" checked /><span data-i18n="sfwLens2"></span></label>
+            <label class="check"><input type="checkbox" id="chkSlaveFw1" checked /><span data-i18n="sfwLens3"></span></label>
+            <label class="check"><input type="checkbox" id="chkSlaveFw2" checked /><span data-i18n="sfwLens4"></span></label>
+          </div>
+          <div class="row-actions">
+            <label class="btn btn-glass btn-sm" for="inputSlaveBin"><svg class="ic"><use href="#i-upload"/></svg><span data-i18n="fwPick"></span></label>
+            <input type="file" id="inputSlaveBin" accept=".bin" hidden />
+            <button id="btnPushSlaveOta" class="btn btn-primary btn-sm" type="button" disabled data-i18n="sfwSend"></button>
+            <button id="btnSlaveOtaCancel" class="btn btn-danger btn-sm hidden" type="button" data-i18n="cancel"></button>
+          </div>
+          <div class="prog"><div id="slaveOtaProgressBar" class="prog-bar"></div></div>
+          <div class="small" id="cachedSlaveFwStatus"></div>
+          <div class="small" id="slaveOtaStage" aria-live="polite"></div>
+          <div class="small" id="slaveOtaPer"></div>
+          <div class="small" id="slaveOtaLog" aria-live="polite"></div>
+        </div>
       </div>
 
       <div class="card glass">
@@ -252,6 +383,9 @@
       <div class="help" id="ktHelp"></div>
       <div class="ctl" id="ktAutoCtl"><div class="ctl-top"><span data-i18n="ktAutoStrength"></span><output id="ktStrengthVal"></output></div><input type="range" id="ktStrengthSlider" min="0" max="5" step="0.1" value="1" /></div>
       <div class="ctl hidden" id="ktManualCtl"><div class="ctl-top"><span data-i18n="ktManualStrength"></span><output id="keystoneValText"></output></div><input type="range" id="keystoneSlider" min="0" max="180" step="2" value="12" /></div>
+      <div class="ctl"><div class="ctl-top"><span data-i18n="ktShape"></span></div>
+        <div class="seg pill wide" id="ktShapeSeg" role="group"><button id="ktShapeClassic" type="button" class="active" data-i18n="ktShapeClassic"></button><button id="ktShapePhys" type="button" data-i18n="ktShapePhys"></button></div>
+        <div class="help" data-i18n="ktShapeHelp"></div></div>
       <div class="ctl"><div class="ctl-top"><span data-i18n="k1Label"></span><output id="lensK1ValText"></output></div><input type="range" id="lensK1Slider" min="-30" max="30" step="1" value="0" /><div class="help" data-i18n="k1Help"></div></div>
     </div>
     <div class="group">
@@ -262,6 +396,12 @@
       <div class="ctl"><div class="ctl-top"><span data-i18n="exportSize"></span></div>
         <select id="gifSizeSelect"><option value="480">480 × 360</option><option value="720">720 × 540</option><option value="1080">1080 × 810</option><option value="1440">1440 × 1080</option></select>
         <div class="help" data-i18n="exportSizeHelp"></div></div>
+      <div class="ctl"><div class="ctl-top"><span data-i18n="vidLen"></span></div>
+        <select id="vidLenSelect"><option value="0" data-i18n="vidLenLoop"></option><option value="3">3 s</option><option value="5">5 s</option><option value="10">10 s</option></select>
+        <div class="help" data-i18n="vidLenHelp"></div></div>
+      <div class="ctl"><div class="ctl-top"><span data-i18n="vidAspect"></span></div>
+        <select id="vidAspectSelect"><option value="4:3" data-i18n="vidAspect43"></option><option value="4:5" data-i18n="vidAspect45"></option><option value="9:16" data-i18n="vidAspect916"></option></select>
+        <div class="help" data-i18n="vidAspectHelp"></div></div>
       <div class="ctl"><div class="ctl-top"><span data-i18n="hfovLabel"></span><output id="hfovValText"></output></div><input type="range" id="hfovSlider" min="40" max="140" step="1" value="66" /><div class="help" data-i18n="hfovHelp"></div></div>
     </div>
     <div class="group">
@@ -376,10 +516,24 @@
 </aside>
 
 <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+<div id="wifiLeftBar" class="wifibar glass hidden" role="status" aria-live="polite">
+  <span id="wifiLeftText"></span>
+  <button id="btnWifiKeep" class="btn btn-primary btn-sm" type="button" data-i18n="wifiKeep"></button>
+</div>
+<div id="confirmBox" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="confirmText">
+  <div class="modal-card glass">
+    <p id="confirmText"></p>
+    <div class="modal-actions">
+      <button id="confirmCancel" class="btn btn-glass" type="button"></button>
+      <button id="confirmOk" class="btn btn-primary" type="button"></button>
+    </div>
+  </div>
+</div>
 <script src="i18n.js"></script>
 <script src="scenes.js"></script>
 <script src="engine.js"></script>
 <script src="store.js"></script>
+<script src="fwcheck.js"></script>
 <script src="camera.js"></script>
 <script src="app.js"></script>
 </body>

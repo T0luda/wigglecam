@@ -1,5 +1,5 @@
 /* ============================================================================
- * WiggleCam 3D — webapp v3.3: uživatelské rozhraní (engine.js = výpočty, camera.js = foťák, store.js = galerie, i18n.js = jazyky)
+ * Parallax — webapp v3.3: uživatelské rozhraní (engine.js = výpočty, camera.js = foťák, store.js = galerie, i18n.js = jazyky)
  * ========================================================================== */
 const $ = (id) => document.getElementById(id);
 const mainCanvas = $('mainCanvas');
@@ -10,9 +10,12 @@ const pivotMarker = $('pivotMarker');
 
 const ui = {
   screen: 'studio', gallery: [], activeKey: null, saveFmt: 'gif', dirty: true, lastShownFrame: -1, dragging: false,
-  toastTimer: null, simBusy: false, saveBusy: false, pulling: false, fw: null, calibTarget: null, rigPending: null, lensCalK1: 0, thumbCanvases: [], persistTimer: null
+  toastTimer: null, simBusy: false, saveBusy: false, pulling: false, fw: null, fwSending: false, sfw: null, sfwVer: '', sfwSending: false, sfwCancelling: false, sfwMsg: '', calibTarget: null, rigPending: null, lensCalK1: 0, thumbCanvases: [], persistTimer: null,
+  openToken: 0, pivotJob: 0, pivotBusy: false, pivotProg: 0
 };
 const GEAR_TEETH = 8;
+const SFW_MODS = 3;                                       // firmware modulů (v3.6): moduly 0 až 2 = čočky 2 až 4
+const SFW_AFTER_COMMIT = [5, 6, 7];                       // chyby, které mohou nastat až po příkazu k přepnutí na nový firmware (WO_COMMIT, WO_NO_BOOT, WO_OLD_VERSION v slave_ota.h)
 
 // ==========================================================================
 // 0. POMOCNÉ: toast, texty, ikony
@@ -23,6 +26,27 @@ function toast(msg, isErr, sticky) {
   clearTimeout(ui.toastTimer); if (!sticky) ui.toastTimer = setTimeout(() => el.classList.add('hidden'), isErr ? 5200 : 3200);
 }
 function hideToast() { clearTimeout(ui.toastTimer); $('toast').classList.add('hidden'); }
+// v3.5: vlastní potvrzovací okno místo confirm() (ve vložených prohlížečích / WebView některých aplikací confirm() vrací false, takže mazání nešlo).
+// askConfirm(text, popisek tlačítka, nebezpečná akce?) -> Promise<boolean>; Esc, klepnutí vedle nebo "Zrušit" = false
+function askConfirm(msg, okLabel, danger) {
+  return new Promise((resolve) => {
+    const box = $('confirmBox'); if (!box) { resolve(false); return; }
+    const prevFocus = document.activeElement;
+    $('confirmText').textContent = msg; $('confirmOk').textContent = okLabel || t('ok'); $('confirmCancel').textContent = t('cancel');
+    $('confirmOk').classList.toggle('btn-danger', !!danger); $('confirmOk').classList.toggle('btn-primary', !danger);
+    box.classList.remove('hidden');
+    const done = (v) => {
+      box.classList.add('hidden');
+      $('confirmOk').removeEventListener('click', onOk); $('confirmCancel').removeEventListener('click', onNo); box.removeEventListener('click', onBg); document.removeEventListener('keydown', onKey, true);
+      if (prevFocus && prevFocus.focus) { try { prevFocus.focus(); } catch (e) { /* nic */ } }
+      resolve(v);
+    };
+    const onOk = () => done(true), onNo = () => done(false), onBg = (e) => { if (e.target === box) done(false); };
+    const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); done(false); } };
+    $('confirmOk').addEventListener('click', onOk); $('confirmCancel').addEventListener('click', onNo); box.addEventListener('click', onBg); document.addEventListener('keydown', onKey, true);
+    $('confirmCancel').focus();
+  });
+}
 function setProg(id, frac) { const bar = $(id); if (!bar) return; bar.style.width = Math.round(100 * Math.max(0, Math.min(1, frac))) + '%'; bar.parentNode.classList.toggle('on', frac > 0 && frac < 1); }
 function nextTick() { return new Promise((r) => setTimeout(r, 0)); }
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
@@ -46,15 +70,22 @@ function sliderFill(el) { const lo = parseFloat(el.min || 0), hi = parseFloat(el
 // ==========================================================================
 function saveSettings() {
   saveSettingsObj({
-    lang: getLang(), look: state.lookPreset, fps: state.fps, hold: state.holdMs, ktMode: state.ktMode, autoMult: state.autoMult,
+    lang: getLang(), look: state.lookPreset, filmLook: state.filmLook, filmStrength: state.filmStrength, studioFmt: ui.studioFmt || 'gif',
+    fps: state.fps, hold: state.holdMs, ktMode: state.ktMode, autoMult: state.autoMult,
     keystone: Math.round(state.keystoneStrength * 100), k1ui: Math.round(-state.k1User * 100), hfov: state.hfov,
     autoCrop: state.autoCrop, equalize: state.equalize, rigOn: state.rigOn, gifSize: state.gifSize, saveFmt: ui.saveFmt,
+    vidLen: state.vidLen, vidAspect: state.vidAspect, ktShape: state.ktShape,
     autoPull: $('chkAutoPull').checked, espBase: (cam.base === DEFAULT_CAM || cam.base === '') ? '' : cam.base
   });
 }
 state.gifSize = 720;
+state.vidLen = 3; state.vidAspect = '4:3';          // v3.7: video pro sociální sítě: délka (s; 0 = jedna smyčka) a poměr stran
+const VID_ASPECTS = { '4:3': 4 / 3, '4:5': 4 / 5, '9:16': 9 / 16 };
 function applySettings(sv) {
   if (LOOK_PRESETS[sv.look]) applyLookValues(sv.look);
+  if (FILM_LOOKS[sv.filmLook]) state.filmLook = sv.filmLook;
+  if (typeof sv.filmStrength === 'number') state.filmStrength = Math.max(0, Math.min(100, sv.filmStrength));
+  if (sv.studioFmt === 'gif' || sv.studioFmt === 'mp4') ui.studioFmt = sv.studioFmt;
   if (typeof sv.fps === 'number') state.fps = Math.max(4, Math.min(30, sv.fps));
   if (typeof sv.hold === 'number') state.holdMs = Math.max(0, Math.min(600, sv.hold));
   if (sv.ktMode === 'auto' || sv.ktMode === 'manual') state.ktMode = sv.ktMode;
@@ -66,6 +97,9 @@ function applySettings(sv) {
   if (typeof sv.equalize === 'boolean') state.equalize = sv.equalize;
   if (typeof sv.rigOn === 'boolean') state.rigOn = sv.rigOn;
   if ([480, 720, 1080, 1440].indexOf(sv.gifSize) >= 0) state.gifSize = sv.gifSize;
+  if ([0, 3, 5, 10].indexOf(sv.vidLen) >= 0) state.vidLen = sv.vidLen;
+  if (VID_ASPECTS[sv.vidAspect]) state.vidAspect = sv.vidAspect;
+  if (sv.ktShape === 'classic' || sv.ktShape === 'phys') state.ktShape = sv.ktShape;
   if (sv.saveFmt === 'gif' || sv.saveFmt === 'mp4' || sv.saveFmt === 'jpg') ui.saveFmt = sv.saveFmt;
   if (typeof sv.autoPull === 'boolean') $('chkAutoPull').checked = sv.autoPull;
   if (!_qs.has('esp') && !IS_ON_ESP && typeof sv.espBase === 'string' && sv.espBase) cam.base = sv.espBase;
@@ -108,8 +142,31 @@ function renderLooks() {
     row.appendChild(b);
   });
 }
+function renderFilmLooks() {
+  const row = $('filmRow'); if (!row) return;
+  row.innerHTML = '';
+  Object.keys(FILM_LOOKS).forEach((name) => {
+    const f = FILM_LOOKS[name], b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'film-pill' + (state.filmLook === name ? ' active' : '');
+    b.setAttribute('role', 'option');
+    b.setAttribute('aria-selected', state.filmLook === name ? 'true' : 'false');
+    b.textContent = f.label;
+    b.addEventListener('click', () => {
+      state.filmLook = name;
+      if (name !== 'original' && state.filmStrength === 0) state.filmStrength = 65;
+      invalidateWarpCache(); renderFilmLooks(); syncControls(); saveSettings(); requestRedraw();
+    });
+    row.appendChild(b);
+  });
+}
 function syncControls() {                                       // stav -> posuvníky a popisky
   setSlider('fpsSlider', state.fps); $('fpsValText').textContent = state.fps + ' fps';
+  if ($('filmStrengthSlider')) {
+    const eff = state.filmLook === 'original' ? 0 : Math.round(state.filmStrength);
+    setSlider('filmStrengthSlider', eff);
+    if ($('filmStrengthVal')) $('filmStrengthVal').textContent = String(eff);
+  }
   setSlider('holdSlider', state.holdMs); $('holdValText').textContent = state.holdMs + ' ms';
   setSlider('ktStrengthSlider', state.autoMult); $('ktStrengthVal').textContent = '× ' + fmtNum(state.autoMult, 1);
   const ks = Math.round(state.keystoneStrength * 100), k1 = Math.round(-state.k1User * 100);
@@ -117,13 +174,28 @@ function syncControls() {                                       // stav -> posuv
   setSlider('lensK1Slider', k1); $('lensK1ValText').textContent = (k1 > 0 ? '+' : '') + k1 + ' %';
   setSlider('hfovSlider', state.hfov); $('hfovValText').textContent = Math.round(state.hfov) + '°';
   $('chkAutoCrop').checked = state.autoCrop; $('chkEqualize').checked = state.equalize; $('chkRig').checked = state.rigOn;
-  $('gifSizeSelect').value = String(state.gifSize);
+  $('gifSizeSelect').value = String(state.gifSize); $('vidLenSelect').value = String(state.vidLen); $('vidAspectSelect').value = state.vidAspect;
+  $('ktShapeClassic').classList.toggle('active', state.ktShape === 'classic'); $('ktShapePhys').classList.toggle('active', state.ktShape === 'phys');
   $('ktAuto').classList.toggle('active', state.ktMode === 'auto'); $('ktManual').classList.toggle('active', state.ktMode === 'manual');
   $('ktAutoCtl').classList.toggle('hidden', state.ktMode !== 'auto'); $('ktManualCtl').classList.toggle('hidden', state.ktMode !== 'manual');
   $('ktHelp').textContent = t(state.ktMode === 'auto' ? 'ktAutoHelp' : 'ktManualHelp');
   $('btnLoopBoomerang').classList.toggle('active', state.loopMode === 'boomerang'); $('btnLoopForward').classList.toggle('active', state.loopMode === 'forward');
+  if ($('btnLoopBoomerang2')) $('btnLoopBoomerang2').classList.toggle('active', state.loopMode === 'boomerang');
+  if ($('btnLoopForward2')) $('btnLoopForward2').classList.toggle('active', state.loopMode === 'forward');
+  if ($('exportFmtText')) $('exportFmtText').textContent = (ui.studioFmt || 'gif').toUpperCase();
   ['gif', 'mp4', 'jpg'].forEach((f) => $('saveFmt_' + f).classList.toggle('active', ui.saveFmt === f));
   renderLooks();
+  renderFilmLooks();
+}
+if ($('filmStrengthSlider')) {
+  $('filmStrengthSlider').addEventListener('input', (e) => {
+    const v = parseInt(e.target.value, 10);
+    state.filmStrength = v;
+    if (state.filmLook === 'original' && v > 0) state.filmLook = 'classic400';
+    sliderFill(e.target);
+    if ($('filmStrengthVal')) $('filmStrengthVal').textContent = String(v);
+    invalidateWarpCache(); renderFilmLooks(); saveSettings(); requestRedraw();
+  });
 }
 $('fpsSlider').addEventListener('input', (e) => { state.fps = parseInt(e.target.value, 10); sliderFill(e.target); $('fpsValText').textContent = state.fps + ' fps'; markLookCustom(); });
 $('holdSlider').addEventListener('input', (e) => { state.holdMs = parseInt(e.target.value, 10); sliderFill(e.target); $('holdValText').textContent = state.holdMs + ' ms'; markLookCustom(); });
@@ -138,7 +210,11 @@ $('chkAutoCrop').addEventListener('change', (e) => { state.autoCrop = e.target.c
 $('chkEqualize').addEventListener('change', (e) => { state.equalize = e.target.checked; reapplyFrames(); saveSettings(); });
 $('chkRig').addEventListener('change', (e) => { state.rigOn = e.target.checked; reapplyFrames(); saveSettings(); });
 $('gifSizeSelect').addEventListener('change', (e) => { state.gifSize = parseInt(e.target.value, 10); saveSettings(); });
-$('btnResetSettings').addEventListener('click', () => { applyLook('party'); state.ktMode = 'auto'; state.hfov = cam.calib && cam.calib.hfov ? cam.calib.hfov : SIM_HFOV_DEG; state.autoCrop = true; state.equalize = true; state.rigOn = true; state.gifSize = 720; syncControls(); reapplyFrames(); saveSettings(); toast(t('toastReset')); });
+$('vidLenSelect').addEventListener('change', (e) => { state.vidLen = parseInt(e.target.value, 10) || 0; saveSettings(); });
+$('vidAspectSelect').addEventListener('change', (e) => { if (VID_ASPECTS[e.target.value]) state.vidAspect = e.target.value; saveSettings(); });
+$('ktShapeClassic').addEventListener('click', () => { state.ktShape = 'classic'; syncControls(); rebuildWarpedCanvasesAndShifts(); markLookCustomKeep(); });
+$('ktShapePhys').addEventListener('click', () => { state.ktShape = 'phys'; syncControls(); rebuildWarpedCanvasesAndShifts(); markLookCustomKeep(); });
+$('btnResetSettings').addEventListener('click', () => { applyLook('party'); state.ktMode = 'auto'; state.ktShape = 'classic'; state.hfov = cam.calib && cam.calib.hfov ? cam.calib.hfov : SIM_HFOV_DEG; state.autoCrop = true; state.equalize = true; state.rigOn = true; state.gifSize = 720; state.vidLen = 3; state.vidAspect = '4:3'; syncControls(); reapplyFrames(); saveSettings(); toast(t('toastReset')); });
 document.querySelectorAll('.btn-nudge').forEach((btn) => {
   btn.addEventListener('click', () => {
     const camIdx = parseInt($('selectNudgeCam').value, 10);
@@ -189,12 +265,20 @@ async function makeThumb(canvas) {
 }
 async function storeSeries(item) {
   ui.gallery.push(item); sortGallery();
+  const dropped = [];
   while (ui.gallery.length > MAX_SERIES) {                      // nejstarší vypadne (stejně jako v kruhové paměti foťáku)
-    const old = ui.gallery.pop(); if (old._url) URL.revokeObjectURL(old._url);
+    const old = ui.gallery.pop(); dropped.push(pad3(old.no)); if (old._url) URL.revokeObjectURL(old._url);
     try { await gdbDelete(old.key); } catch (e) { /* nic */ }
   }
   try { await gdbPut(item); } catch (e) { toast(t('toastStoreFull'), true); }
+  if (dropped.length) toast(t('toastEvicted', { list: dropped.join(', '), max: MAX_SERIES }), true);       // v3.5: dřív se mlčky smazala nejstarší
   renderGallery();
+}
+// v3.5: ruční přidání (nahrání fotek, ukázka) do plné galerie: nejdřív se zeptá, protože se smaže nejstarší série (z foťáku jde stáhnout znovu, nahrané fotky ne)
+async function confirmRoomInGallery() {
+  if (ui.gallery.length < MAX_SERIES) return true;
+  const oldest = ui.gallery[ui.gallery.length - 1];
+  return askConfirm(t('confirmGalleryFull', { max: MAX_SERIES, n: pad3(oldest.no) }), t('addAnyway'), true);
 }
 async function addSeriesFromCanvases(canvases, meta) {          // demo, nahrané fotky: plátna -> JPEG -> galerie -> otevřít
   const frames = [];
@@ -206,25 +290,62 @@ async function addSeriesFromCanvases(canvases, meta) {          // demo, nahran�
 }
 async function openSeries(item, preloaded) {
   if (!item) return;
+  const token = ++ui.openToken;                                  // novější otevření zruší dobíhající hledání bodu té předchozí série
   ui.activeKey = item.key;
   const canvases = preloaded || await blobsToCanvases(item.frames);
+  if (token !== ui.openToken) return;
   state.handheld = !!item.handheld; state.pinnedFrame = null; state.seqPos = 0; state.lastTick = 0;
   setRawFrames(canvases, { rig: item.src === 'camera' });
-  if (item.pivotMode === 'manual' && item.pivot) { state.pivotMode = 'manual'; findRedPointAcross4Frames(item.pivot.x, item.pivot.y); }
-  else { state.pivotMode = 'auto'; runAutoPivot(); }
   state.mode = 'play';
+  let needSearch = false;
+  if (item.pivotMode === 'manual' && item.pivot) { state.pivotMode = 'manual'; findRedPointAcross4Frames(item.pivot.x, item.pivot.y); }
+  else {
+    state.pivotMode = 'auto';
+    const c = autoPivotCached(item);                            // v3.5: bod z minula (uložený u série) => otevření bez čekání
+    if (c) { findRedPointAcross4Frames(c.x, c.y); ui.autoInfo = c; }
+    else { findRedPointAcross4Frames(W / 2, H / 2); needSearch = true; }     // zatím střed, ať je hned co vidět; správný bod se dopočítá na pozadí
+  }
   renderStrip(); updateViewerName(); updatePivotButtons(); renderGallery(); relabelDepthButtons(); requestRedraw();
   $('emptyState').classList.add('hidden');
+  if (needSearch) ui.pivotPromise = runAutoPivot(item, token);   // na pozadí; testy a volající, kteří potřebují hotový bod, počkají na ui.pivotPromise
 }
-function runAutoPivot() {
-  const p = findAutoPivot();
-  findRedPointAcross4Frames(p.x, p.y);
-  ui.autoInfo = p;
+// Podpis vstupů hledání bodu: stejné snímky + stejná kalibrace modulu + stejný způsob focení => stejný bod (vyrovnání jasu bod nemění, hledá se v šedi originálu)
+function pivotSig(item) {
+  let rg = '-';
+  try { if (state.rigOn && state.rig && item && item.src === 'camera') rg = JSON.stringify((state.rig.cams || []).map((c) => [c.dy, c.roll, c.scale].map((v) => Math.round((v || 0) * 1e4)))); } catch (e) { /* nic */ }
+  return (state.handheld ? 'h' : 'r') + '|' + rg + '|v1';
 }
-function reapplyFrames() {                                      // změna vyrovnání jasu / kalibrace => znovu připravit snímky a bod
+function autoPivotCached(item) { const a = item && item.autoPivot; return a && a.sig === pivotSig(item) && typeof a.x === 'number' ? a : null; }
+function setPivotBusy(on, frac) {
+  ui.pivotBusy = on; ui.pivotProg = frac || 0;
+  const bar = $('pivotProgBar'); if (bar) setProg('pivotProgBar', on ? Math.max(0.03, Math.min(0.97, ui.pivotProg)) : 1);
+  updatePivotButtons();
+}
+function applyAutoPivot(p, item) {
+  findRedPointAcross4Frames(p.x, p.y); ui.autoInfo = p;
+  if (item) { item.autoPivot = { x: p.x, y: p.y, step: p.step, sig: pivotSig(item) }; persistActiveSoon(); }
+  updatePivotButtons(); updateViewerInfo(); requestRedraw();
+}
+// Hledání bodu po částech (stránka nezamrzne), s ukazatelem postupu; zruší se, když se otevře jiná série nebo si uživatel vybere bod ručně.
+async function runAutoPivot(item, token) {
+  item = item || activeItem();
+  const job = ++ui.pivotJob, myToken = token === undefined ? ui.openToken : token;
+  const cancelled = () => job !== ui.pivotJob || myToken !== ui.openToken || state.pivotMode !== 'auto';
+  setPivotBusy(true, 0);
+  try {
+    const p = await findAutoPivotAsync(state.grayFrames, { cancelled: cancelled, onProgress: (k, n) => setPivotBusy(true, k / n) });
+    if (p && !cancelled()) applyAutoPivot(p, item);
+  } finally { if (job === ui.pivotJob) setPivotBusy(false); }
+}
+function useAutoPivot(item) {                                    // tlačítko Auto a změna kalibrace: z paměti, jinak hledání
+  const c = autoPivotCached(item);
+  if (c) { ui.pivotJob++; setPivotBusy(false); applyAutoPivot(c, item); } else runAutoPivot(item);
+}
+function reapplyFrames() {                                      // změna vyrovnání jasu / kalibrace => znovu připravit snímky (a bod, jen když se změnily podklady)
   const item = activeItem(); if (!item || !state.sourceFrames.length) return;
   setRawFrames(state.sourceFrames, { rig: item.src === 'camera' });
-  if (state.pivotMode === 'manual') findRedPointAcross4Frames(state.pivotPoint.x, state.pivotPoint.y); else runAutoPivot();
+  if (state.pivotMode === 'manual') findRedPointAcross4Frames(state.pivotPoint.x, state.pivotPoint.y);
+  else { findRedPointAcross4Frames(state.pivotPoint.x, state.pivotPoint.y); useAutoPivot(item); }
   renderStrip(); requestRedraw();
 }
 function persistActiveSoon() { clearTimeout(ui.persistTimer); ui.persistTimer = setTimeout(() => { const it = activeItem(); if (it) gdbPut(it).catch(() => {}); }, 400); }
@@ -242,7 +363,7 @@ async function deleteSeries(key) {
   renderGallery(); renderCamera();
 }
 function clearViewer() {
-  ui.activeKey = null; state.rawFrames = []; state.sourceFrames = []; state.grayFrames = [];
+  ui.activeKey = null; ui.openToken++; ui.pivotJob++; setPivotBusy(false); state.rawFrames = []; state.sourceFrames = []; state.grayFrames = []; invalidateWarpCache();
   mainCtx.fillStyle = '#0d0e0f'; mainCtx.fillRect(0, 0, W, H);
   $('emptyState').classList.remove('hidden'); updateViewerName(); renderStrip(); pivotMarker.classList.add('hidden');
 }
@@ -255,11 +376,11 @@ function renderGallery() {
     open.addEventListener('click', async () => { await openSeries(item); showScreen('studio'); });
     const x = document.createElement('button'); x.type = 'button'; x.className = 'g-x'; x.setAttribute('aria-label', t('delete'));
     x.innerHTML = '<svg class="ic"><use href="#i-trash"/></svg>';
-    x.addEventListener('click', (ev) => { ev.stopPropagation(); if (confirm(t('confirmDelete', { n: pad3(item.no) }))) deleteSeries(item.key); });
+    x.addEventListener('click', async (ev) => { ev.stopPropagation(); if (await askConfirm(t('confirmDelete', { n: pad3(item.no) }), t('delete'), true)) deleteSeries(item.key); });
     card.appendChild(open); card.appendChild(x); grid.appendChild(card);
   });
   $('galleryEmpty').classList.toggle('hidden', ui.gallery.length > 0);
-  $('galleryCount').textContent = ui.gallery.length + ' / ' + MAX_SERIES + (gdb.persistent ? '' : ', ' + t('galMemOnly'));
+  $('galleryCount').textContent = ui.gallery.length + ' / ' + MAX_SERIES + (ui.gallery.length >= MAX_SERIES ? ', ' + t('galFull') : '') + (gdb.persistent ? '' : ', ' + t('galMemOnly'));
   $('btnSaveAll').disabled = !ui.gallery.length || ui.saveBusy; $('btnSaveLast').disabled = !ui.gallery.length || ui.saveBusy;
   $('btnPullLast') && renderCamera();
 }
@@ -277,7 +398,7 @@ function renderLoop(ts) {
   const changed = advanceTimeline(ts);
   if (changed || ui.dirty) {
     ui.dirty = false;
-    renderFrame(mainCtx, state.currentFrameIdx, W, H);
+    renderFrameCached(mainCtx, state.currentFrameIdx);          // v3.5: hotový snímek z předvykreslení (dřív 120 pásů při každé výměně snímku)
     updateLensBar();
   }
 }
@@ -305,7 +426,14 @@ function renderStrip() {
   });
   updatePins(); ui.lastShownFrame = -1;
 }
-function updateViewerName() { const it = activeItem(); $('viewerName').textContent = it ? t('viewerNo', { n: pad3(it.no) }) : ''; $('viewerName').classList.toggle('hidden', !it); }
+// v3.7: velký fázový rozptyl série (firmware ho ukládá k sérii): u pohybu mohou být duchové
+const SPREAD_WARN_MS = 45;
+function updateSpreadNote() {
+  const it = activeItem(), ms = it && typeof it.spreadMs === 'number' ? it.spreadMs : null, el = $('spreadNote');
+  const show = ms !== null && ms > SPREAD_WARN_MS;
+  el.classList.toggle('hidden', !show); el.textContent = show ? t('spreadNote', { ms: fmtNum(ms, 0) }) : '';
+}
+function updateViewerName() { updateSpreadNote(); const it = activeItem(); $('viewerName').textContent = it ? t('viewerNo', { n: pad3(it.no) }) : ''; $('viewerName').classList.toggle('hidden', !it); }
 function depthText() {                                           // odhad vzdálenosti bodu z kroku: Z = f * B / krok
   const step = Math.abs(effectiveStep()) / S;
   if (!(step > 0.8)) return '';
@@ -318,14 +446,14 @@ function updateViewerInfo() {
   el.textContent = t(state.pivotMode === 'auto' ? 'infoAuto' : 'infoManual') + (d ? ': ' + d : '');
 }
 function pivotNoteText() {
-  if (state.matchNote === 'flat') return t('noteFlat'); if (state.matchNote === 'weak') return t('noteWeak'); if (state.matchNote === 'ambiguous') return t('noteAmb');
+  if (state.matchNote === 'flat') return t('noteFlat'); if (state.matchNote === 'weak') return t('noteWeak'); if (state.matchNote === 'uneven') return t('noteUneven'); if (state.matchNote === 'ambiguous') return t('noteAmb');
   if (state.cropNote === 'small') return t('noteSmall');
   return '';
 }
 function updatePivotButtons() {
   $('btnPivotAuto').classList.toggle('active', state.pivotMode === 'auto'); $('btnPivotManual').classList.toggle('active', state.pivotMode === 'manual');
-  const note = pivotNoteText();
-  $('pivotHint').textContent = note || t(state.mode === 'pivot' ? 'hintDrag' : (state.pivotMode === 'auto' ? 'hintAuto' : 'hintManual'));
+  const note = ui.pivotBusy ? '' : pivotNoteText();
+  $('pivotHint').textContent = ui.pivotBusy ? t('pivotSearching') : (note || t(state.mode === 'pivot' ? 'hintDrag' : (state.pivotMode === 'auto' ? 'hintAuto' : 'hintManual')));
   $('pivotHint').style.color = note ? 'var(--warn)' : '';
 }
 function updateAlignmentLog() {
@@ -388,7 +516,7 @@ mainCanvas.addEventListener('pointerup', (e) => {
   updatePivotButtons(); requestRedraw();
 });
 mainCanvas.addEventListener('pointercancel', () => { if (ui.dragging) { endDrag(); state.mode = 'play'; updatePivotMarker(); updatePivotButtons(); requestRedraw(); } });
-$('btnPivotAuto').addEventListener('click', () => { if (!state.rawFrames.length) return; state.pivotMode = 'auto'; runAutoPivot(); updatePivotButtons(); requestRedraw(); });
+$('btnPivotAuto').addEventListener('click', () => { if (!state.rawFrames.length) return; state.pivotMode = 'auto'; useAutoPivot(activeItem()); updatePivotButtons(); requestRedraw(); });
 $('btnPivotManual').addEventListener('click', () => { state.pivotMode = 'manual'; const it = activeItem(); if (it) { it.pivotMode = 'manual'; persistActiveSoon(); } updatePivotButtons(); updateViewerInfo(); toast(t('toastTapToPick')); });
 
 // ==========================================================================
@@ -398,6 +526,7 @@ $('inputCustomPhotos').addEventListener('change', async (e) => {
   const all = Array.from(e.target.files || []).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   e.target.value = '';
   if (all.length < 4) { toast(t('errNeed4'), true); return; }
+  if (!(await confirmRoomInGallery())) return;
   try {
     const canvases = await blobsToCanvases(all.slice(0, 4));
     if (all.length > 4) toast(t('toastUsedFirst4', { n: all.length }));
@@ -412,6 +541,7 @@ function simButtons(disabled) { ['btnSimShutter', 'btnSimFlat', 'btnEmptyDemo', 
 async function addDemoSeries(opts) {
   opts = opts || {};
   if (ui.simBusy) return;
+  if (!(await confirmRoomInGallery())) return;
   const seed = (parseInt(lsGet(NEXTNO_KEY, '1'), 10) || 1), scene = opts.flat ? 'flat' : (opts.scene || $('selSimScene').value || 'studio');
   let canvases, sim = null;
   if (scene === 'flat') canvases = generateFlatTargetFrames((opts.dist || 500), seed, { rigError: opts.rigError });
@@ -454,7 +584,7 @@ function camId() { return (cam.status && cam.status.id) || 'cam'; }
 // PIN: 403 = špatný nebo chybějící PIN, 429 = foťák ho po sérii chyb na minutu zamkl; jinak vrací null
 function pinErr(status) { return status === 403 ? t('toastPinBad') : (status === 429 ? t('toastPinLocked') : null); }
 const CAM_LIST_MAX = 24;                           // tolik nejnovějších sérií z foťáku se vypíše (SD karta jich může držet 64)
-function seenKey() { return 'wigglecam.seen.' + camId(); }
+function seenKey() { return KEY_PREFIX + 'seen.' + camId(); }
 // Baterie: skutečná z foťáku. Bez připojeného foťáku se ukáže pomlčka; simulovanou hodnotu z Dev panelu jen tehdy, když ji vývojář sám nastavil.
 function updateBatteryUI() {
   const s = cam.status, has = !!(cam.connected && s), sim = !has && state.simBatOn;
@@ -536,6 +666,8 @@ function renderCamera() {
   const c = cam.calib;
   $('calibState').textContent = c ? t('calibStored', { date: fmtDate(c.ts || Date.now()), parts: [c.rig ? t('calibPartRig') : '', c.k1 ? t('calibPartLens') : '', c.hfov ? Math.round(c.hfov) + '°' : ''].filter(Boolean).join(', ') }) : t('calibNone');
   $('wifiSsidInput').placeholder = (s && s.ssid) || '';
+  renderCamWarn(s, on); renderControls();
+  renderSlaveFw();
 }
 async function pullSeries(sid, openIt) {
   const key = 'c:' + camId() + ':' + sid;
@@ -547,7 +679,8 @@ async function pullSeries(sid, openIt) {
     const blobs = [];
     for (let i = 0; i < 4; i++) blobs.push(await ensureJpeg(await camGetFrame(sid, i)));
     const canvases = await blobsToCanvases(blobs);
-    const item = { key: key, no: nextSeriesNo(), ts: Date.now(), src: 'camera', handheld: false, frames: blobs, thumb: await makeThumb(canvases[REF_CAM]), pivot: null, pivotMode: 'auto', camSeries: sid };
+    const item = { key: key, no: nextSeriesNo(), ts: Date.now(), src: 'camera', handheld: false, frames: blobs, thumb: await makeThumb(canvases[REF_CAM]), pivot: null, pivotMode: 'auto', camSeries: sid,
+      spreadMs: sr && typeof sr.spread_ms === 'number' ? sr.spread_ms : null };                // v3.7: fázový rozptyl ze foťáku
     await storeSeries(item);
     if (openIt) { await openSeries(item, canvases); }
     lsSet(seenKey(), String(Math.max(parseInt(lsGet(seenKey(), '0'), 10) || 0, sid)));
@@ -558,6 +691,7 @@ async function pullSeries(sid, openIt) {
 async function camPoll() {
   const s = await camStatus();
   setConnChip();                                    // chip se přepne hned po odpovědi foťáku, ne až po případném stahování série
+  cam.wifiLeft = s && typeof s.wifi_left_s === 'number' && s.wifi_left_s >= 0 ? { s: s.wifi_left_s, at: Date.now() } : null; renderWifiLeft();
   if (s) {
     if (!cam.calibLoaded) { cam.calibLoaded = true; applyCamCalib(await camGetCalib()); }
     let reload = false;
@@ -578,7 +712,29 @@ async function camPoll() {
   renderCamera();
 }
 function showScreenIfEmpty() { /* první série otevřena ve Studiu; nic dalšího */ }
-function startCamPolling() { if (cam.timer) return; cam.timer = setInterval(() => { if (!document.hidden) camPoll(); }, 2500); camPoll(); }
+// v3.5: bez foťáku (telefon na jiné Wi-Fi) se dotazy zpomalují: 2,5 s -> 5 s -> 15 s -> 30 s; šetří baterii telefonu a nezdržuje prohlížeč "načítáním".
+// Ruční "Znovu", návrat na stránku a úspěšná odpověď zpomalení zruší.
+// v3.6: během aktualizace modulů (nebo nahrávání jejich firmwaru) se průběh čte častěji, ať pruh neskáče po vteřinách.
+function camPollDelay() { if (sfwRunning() || ui.sfwSending || ui.countdown) return 800; const f = cam.failures || 0; return f < 3 ? 2500 : (f < 6 ? 5000 : (f < 12 ? 15000 : 30000)); }
+async function camPollLoop() {
+  try { if (!document.hidden) await camPoll(); } catch (e) { /* další pokus za chvíli */ }
+  cam.timer = setTimeout(camPollLoop, camPollDelay());
+}
+function startCamPolling() { if (cam.timer) return; cam.timer = 1; camPollLoop(); }
+document.addEventListener('visibilitychange', () => { if (!document.hidden && cam.timer) { clearTimeout(cam.timer); cam.failures = Math.min(cam.failures || 0, 2); camPollLoop(); } });
+// Odpočet vypnutí Wi-Fi foťáku (firmware posílá wifi_left_s; -1 = nezhasne): pod minutu a půl se ukáže lišta s tlačítkem Prodloužit
+const WIFI_WARN_S = 90;
+function renderWifiLeft() {
+  const w = cam.wifiLeft, bar = $('wifiLeftBar'); if (!bar) return;
+  if (!w || !cam.connected) { bar.classList.add('hidden'); return; }
+  const left = Math.max(0, w.s - Math.floor((Date.now() - w.at) / 1000));
+  bar.classList.toggle('hidden', left > WIFI_WARN_S);
+  if (left <= WIFI_WARN_S) $('wifiLeftText').textContent = t('wifiLeftText', { s: left });
+}
+setInterval(renderWifiLeft, 1000);
+$('btnWifiKeep').addEventListener('click', async () => {
+  try { await camKeepAlive(); cam.failures = 0; await camPoll(); toast(t('toastWifiExtended')); } catch (e) { toast(t('errGeneric', { msg: e.message }), true); }
+});
 function applyCamCalib(c) {
   if (!c) return;
   try { lsSet(CALIB_KEY, JSON.stringify(c)); } catch (e) { /* nic */ }
@@ -595,7 +751,7 @@ $('btnPullAll').addEventListener('click', async () => {
 });
 $('chkAutoPull').addEventListener('change', saveSettings);
 $('btnDeleteCam').addEventListener('click', async () => {
-  if (!confirm(t('confirmDeleteCam'))) return;
+  if (!(await askConfirm(t('confirmDeleteCam'), t('delete'), true))) return;
   try { await camDelete('all'); cam.series = []; await camPoll(); toast(t('toastCamDeleted')); } catch (e) { toast(pinErr(e.status) || t('errGeneric', { msg: e.message }), true); }
 });
 $('pinInput').value = cam.pin;
@@ -606,19 +762,227 @@ $('btnWifiSave').addEventListener('click', async () => {
   if (!cam.pin) { $('wifiMsg').textContent = t('toastPinNeeded'); return; }
   try { await camPostWifi(ssid, pass); $('wifiMsg').textContent = t('wifiSaved', { ssid: ssid }); } catch (e) { $('wifiMsg').textContent = pinErr(e.status) || t('errGeneric', { msg: e.message }); }
 });
+// v3.7: varování na kartě stavu: moduly v jiném režimu napájení, slabá nebo kriticky vybitá baterie
+function modeMismatchText(s) {
+  if (!s || !s.mode_mismatch || !Array.isArray(s.slave_mode)) return '';
+  const list = []; s.slave_mode.forEach((m, i) => { if ((m === 0 || m === 1) && m !== s.power_mode) list.push(i + 2); });
+  return list.length ? t('modeMismatch', { list: list.join(', '), mode: s.power_mode }) : '';
+}
+function renderCamWarn(s, on) {
+  const lines = [];
+  if (on) {
+    if (s.battery_low === 2) lines.push(t('batLowCrit', { v: fmtNum(s.battery_v, 2) }));
+    else if (s.battery_low === 1) lines.push(t('batLowWarn', { v: fmtNum(s.battery_v, 2) }));
+    const mm = modeMismatchText(s); if (mm) lines.push(mm);
+  }
+  const el = $('camWarn'); el.textContent = lines.join(' '); el.classList.toggle('hidden', !lines.length);
+}
+
+// ==========================================================================
+// 7a. OVLÁDÁNÍ Z TELEFONU (v3.7): blesk za běhu, vzdálená spoušť a samospoušť, jednorázový náhled z čočky 1
+// ==========================================================================
+function countdownLeft() { const c = ui.countdown; return c ? Math.max(0, c.s - Math.floor((Date.now() - c.at) / 1000)) : 0; }
+function renderControls() {
+  const s = cam.status, on = !!(cam.connected && s), fl = on && s.flash ? s.flash : null;
+  if (on && typeof s.countdown_s === 'number' && !ui.shootBusy) ui.countdown = s.countdown_s > 0 ? (ui.countdown && Math.abs(countdownLeft() - s.countdown_s) <= 1 ? ui.countdown : { s: s.countdown_s, at: Date.now() }) : null;
+  const left = countdownLeft(), busy = !on || ui.shootBusy || left > 0 || fwBusyNow();
+  const fc = $('chkFlash'); fc.checked = !!(fl && fl.on); fc.disabled = !fl || !fl.hw || !!ui.flashBusy;
+  $('flashHelp').textContent = fl && !fl.hw ? t('flashNoHw') : t('flashHelp');
+  $('btnShoot3').textContent = t('shootIn', { s: 3 }); $('btnShoot10').textContent = t('shootIn', { s: 10 });
+  ['btnShootNow', 'btnShoot3', 'btnShoot10'].forEach((id) => { $(id).disabled = busy; });
+  $('btnShootCancel').classList.toggle('hidden', !(on && left > 0));
+  $('shootState').textContent = left > 0 ? t('shootCounting', { s: left }) : (ui.shootMsg || '');
+  $('btnPreview').disabled = !on || !!ui.previewBusy;
+  $('previewBtnText').textContent = t(ui.previewUrl ? 'previewAgain' : 'previewBtn');
+}
+setInterval(() => { if (ui.countdown) { if (!countdownLeft()) { ui.countdown = null; kickPoll(); } renderControls(); } }, 250);
+$('chkFlash').addEventListener('change', async (e) => {
+  const want = e.target.checked;
+  if (!cam.pin) { e.target.checked = !want; toast(t('toastPinNeeded'), true); return; }
+  ui.flashBusy = true; renderControls();
+  try {
+    const j = await camFlash(want);
+    if (cam.status) cam.status.flash = { on: !!j.on, hw: !!j.hw };
+    toast(t(j.on ? 'toastFlashOn' : 'toastFlashOff'));
+  } catch (err) { toast(pinErr(err.status) || t('errGeneric', { msg: err.message }), true); }
+  finally { ui.flashBusy = false; renderControls(); }
+});
+async function shootFlow(delayS) {
+  if (!cam.pin) { toast(t('toastPinNeeded'), true); return; }
+  ui.shootBusy = true; ui.shootMsg = ''; renderControls();
+  try {
+    await camShoot(delayS);
+    ui.countdown = delayS ? { s: delayS, at: Date.now() } : null;
+    ui.shootMsg = delayS ? '' : t('shootSent');
+  } catch (err) { ui.shootMsg = err.status === 409 ? t('camBusy') : (pinErr(err.status) || t('errGeneric', { msg: err.message })); }
+  finally { ui.shootBusy = false; renderControls(); kickPoll(); }
+}
+$('btnShootNow').addEventListener('click', () => shootFlow(0));
+$('btnShoot3').addEventListener('click', () => shootFlow(3));
+$('btnShoot10').addEventListener('click', () => shootFlow(10));
+$('btnShootCancel').addEventListener('click', async () => {
+  try { await camShootCancel(); ui.countdown = null; ui.shootMsg = ''; } catch (err) { toast(pinErr(err.status) || t('errGeneric', { msg: err.message }), true); }
+  renderControls(); kickPoll();
+});
+$('btnPreview').addEventListener('click', async () => {
+  ui.previewBusy = true; $('previewMsg').textContent = ''; renderControls();
+  try {
+    const blob = await camPreview();
+    if (ui.previewUrl) URL.revokeObjectURL(ui.previewUrl);
+    ui.previewUrl = URL.createObjectURL(blob); $('previewImg').src = ui.previewUrl; $('previewBox').classList.remove('hidden');
+  } catch (err) { $('previewMsg').textContent = err.status === 409 ? t('camBusy') : t('previewFail', { msg: err.status ? 'HTTP ' + err.status : err.message }); }
+  finally { ui.previewBusy = false; renderControls(); }
+});
+
+// ==========================================================================
+// 7b. FIRMWARE: foťák (čočka 1) a moduly čoček 2 až 4  (v3.6)
+// ==========================================================================
+// Foťák má dvě části s vlastním firmwarem, každá má svůj soubor .bin (značka M = foťák, S = moduly): hlavní modul s Wi-Fi (čočka 1) a moduly čoček 2 až 4.
+// Telefon soubor před odesláním zkontroluje (fwcheck.js, stejná pravidla jako ve firmwaru), aby se nedal nahrát omylem ten druhý nebo cizí.
+//   foťák:  POST /update          foťák soubor přijme, ověří, přepne zaváděcí oddíl a sám se restartuje
+//   moduly: POST /update_slave    foťák soubor uloží do paměti, ověří a pak ho sám po SPI rozdá vybraným modulům; průběh telefon čte z /api/status (slave_ota)
+//           POST /api/slave_ota_cancel   zruší aktualizaci (platí, dokud moduly nedostaly příkaz přepnout na nový firmware)
+function sfwMask() { let m = 0; for (let i = 0; i < SFW_MODS; i++) { const c = $('chkSlaveFw' + i); if (c && c.checked) m |= 1 << i; } return m; }
+function sfwOta() { return (cam.status && cam.status.slave_ota) || { state: 'idle' }; }          // poslední známý stav (i když spojení právě vypadlo)
+function sfwRunning() { return sfwOta().state === 'run'; }
+function fwBusyNow() { return !!(ui.fwSending || ui.sfwSending || sfwRunning()); }
+// v3.7: režim napájení, který má mít nahrávaný firmware (255 = nekontrolovat): moduly = režim foťáku; foťák = režim, ve kterém běží moduly
+// (když se shodují; bez jejich odpovědi režim foťáku). Zaškrtnuté „Přepínám režim napájení“ kontrolu vypne (i ve foťáku: ?mode=any).
+function fwWantMode(kind) {
+  const s = cam.status;
+  if ($('chkFwModeAny').checked || !cam.connected || !s || (s.power_mode !== 0 && s.power_mode !== 1)) return 255;
+  if (kind === 'S') return s.power_mode;
+  const sm = Array.isArray(s.slave_mode) ? s.slave_mode.filter((m) => m === 0 || m === 1) : [];
+  if (!sm.length) return s.power_mode;
+  return sm.every((m) => m === sm[0]) ? sm[0] : 255;
+}
+// Text k výsledku kontroly souboru (z telefonu i z odpovědi foťáku). info = { err, kind, proto }; wantKind: 'M' nebo 'S'
+function fwVerdictText(info, wantKind) {
+  const e = info.err;
+  if (e === 'mode') { const v = { got: info.mode === 0 || info.mode === 1 ? info.mode : '?', want: info.want === 0 || info.want === 1 ? info.want : '?' }; return wantKind === 'S' ? t('fw_modeS', v) : t('fw_modeM', v); }
+  if (e === 'kind') { const k = (info.kind === 'M' || info.kind === 'S') && info.kind !== wantKind ? info.kind + wantKind : 'X'; return t('fw_kind' + k); }
+  if (e === 'proto') return t('fw_proto', { got: info.proto || '?', want: WcFwCheck.PROTO });
+  return hasT('fw_' + e) ? t('fw_' + e) : t('fwFail', { msg: e });
+}
+// Text k odpovědi foťáku na nahrání firmwaru (r z camOta nebo camOtaSlaves)
+function fwReplyText(r, wantKind) {
+  const pe = pinErr(r.status); if (pe) return pe;
+  if (r.status === 409 || r.err === 'busy') return t('fwBusy');
+  if (r.err === 'network') return t('fwNoNet');
+  if (r.err === 'timeout') return t('fwTimeout');
+  if (r.err) return fwVerdictText(Object.assign({ kind: '', proto: 0 }, (wantKind === 'S' ? ui.sfwInfo : ui.fwInfo) || {}, { err: r.err }), wantKind);
+  return t('fwFail', { msg: r.status + ' ' + r.text });
+}
+function sfwErrText(o) {                                   // chyba z poslední aktualizace modulů (slave_ota: err, who, serr)
+  let m = hasT('sfwErr' + o.err) ? t('sfwErr' + o.err) : t('sfwErrX', { n: o.err });
+  if (o.who >= 0 && o.who < SFW_MODS) m = t('lensN', { n: o.who + 2 }) + ': ' + m;
+  if (o.serr > 0 && hasT('sfwSerr' + o.serr)) m += ' (' + t('sfwSerr' + o.serr) + ')';
+  return m;
+}
+function sfwFailText(o) {
+  if (o.err === 9) return t('sfwCancelled');               // WO_CANCELLED: zrušit jde jen před příkazem k přepnutí, moduly tedy zůstaly na starém
+  return t('sfwFail', { msg: sfwErrText(o) }) + ' ' + (SFW_AFTER_COMMIT.indexOf(o.err) >= 0 ? t('sfwFailCheck') : t('sfwFailKept'));
+}
+// Verze: foťák (z /api/status fw) a moduly (slave_fw). Hlavní verze modulu jiná než foťáku = foťák s ním nefotí (série je neúplná), jiná podverze jen upozornění.
+function renderFwVersions(s, on) {
+  const vers = on && Array.isArray(s.slave_fw) ? s.slave_fw : [], parts = [];
+  for (let i = 0; i < SFW_MODS; i++) parts.push(t('lensN', { n: i + 2 }) + ': ' + (vers[i] || t('sfwNoAnswer')));
+  $('fwVersions').textContent = on ? t('fwVersions', { fw: s.fw || '–', mods: parts.join(', ') }) : '';
+  const hint = $('fwVersionHint'), mm = /^(\d+)\.(\d+)/.exec(on ? String(s.fw || '') : ''), major = [], minor = [];
+  if (mm) vers.forEach((v, i) => {
+    const m2 = /^(\d+)\.(\d+)/.exec(String(v || '')); if (!m2) return;
+    if (m2[1] !== mm[1]) major.push(i + 2); else if (m2[2] !== mm[2]) minor.push(i + 2);
+  });
+  const modeTxt = on ? modeMismatchText(s) : '';
+  const show = !fwBusyNow() && (major.length || minor.length || modeTxt);
+  hint.classList.toggle('hidden', !show);
+  hint.textContent = !show ? '' : [major.length ? t('fwHintMajor', { list: major.join(', '), fw: s.fw }) : (minor.length ? t('fwHintMinor', { list: minor.join(', ') }) : ''), modeTxt].filter(Boolean).join(' ');
+}
+function renderFwButtons() {
+  const busy = fwBusyNow(), run = sfwRunning();
+  $('btnPushOtaToEsp').disabled = !ui.fw || busy;
+  $('btnPushSlaveOta').disabled = !ui.sfw || busy || sfwMask() === 0;
+  const cb = $('btnSlaveOtaCancel'); cb.classList.toggle('hidden', !run); cb.disabled = !!ui.sfwCancelling;
+  for (let i = 0; i < SFW_MODS; i++) { const c = $('chkSlaveFw' + i); if (c) c.disabled = busy; }
+}
+function renderSlaveFw() {
+  const s = cam.status, on = !!(cam.connected && s), o = sfwOta(), run = o.state === 'run';
+  if (cam.sfwPrev === 'run' && !run) {                      // právě skončilo: výsledek i v oznámení (pruh a text zůstanou v kartě)
+    ui.sfwCancelling = false;
+    if (o.state === 'done') toast(t('sfwDone', { ver: o.ver || '?' }));
+    else if (o.state === 'fail') toast(sfwFailText(o), o.err !== 9);
+  }
+  cam.sfwPrev = o.state;
+  renderFwVersions(s, on); renderFwButtons();
+  const stage = $('slaveOtaStage'), per = $('slaveOtaPer'), log = $('slaveOtaLog');
+  if (ui.sfwSending) return;                               // text a pruh řídí odesílání souboru do foťáku
+  if (run) {
+    ui.sfwMsg = '';
+    setProg('slaveOtaProgressBar', Math.max(0.02, Math.min(0.99, (o.pct | 0) / 100)));
+    stage.textContent = !cam.connected ? t('sfwLost') : (ui.sfwCancelling ? t('sfwCancelling') : t('sfwStage' + o.stage, { pct: o.pct | 0 }));
+    const bits = []; for (let i = 0; i < SFW_MODS; i++) if ((o.mask | 0) & (1 << i)) bits.push(t('lensN', { n: i + 2 }) + ' ' + (((o.pcts && o.pcts[i]) | 0)) + ' %');
+    per.textContent = bits.join(' · '); log.textContent = '';
+    return;
+  }
+  setProg('slaveOtaProgressBar', 0); stage.textContent = ''; per.textContent = '';
+  if (ui.sfwMsg) log.textContent = ui.sfwMsg;
+  else if (o.state === 'done') log.textContent = t('sfwDone', { ver: o.ver || '?' });
+  else if (o.state === 'fail') log.textContent = sfwFailText(o);
+  else log.textContent = '';
+}
+function kickPoll() { cam.failures = 0; camPoll().catch(() => { /* další pokus za chvíli */ }); }
+
 $('inputOtaBin').addEventListener('change', async (e) => {
   const file = e.target.files[0]; if (!file) return;
-  const err = await validateFirmwareFile(file);
-  if (err) { $('cachedFwStatus').textContent = t('fw_' + err, { size: file.size }); ui.fw = null; $('btnPushOtaToEsp').disabled = true; return; }
-  ui.fw = file; $('cachedFwStatus').textContent = t('fwPicked', { name: file.name, kb: Math.round(file.size / 1024) }); $('btnPushOtaToEsp').disabled = false;
+  const info = await inspectFirmwareFile(file, 'M', fwWantMode('M')); ui.fwInfo = info;
+  $('otaStatusLog').textContent = '';
+  if (info.err) { $('cachedFwStatus').textContent = fwVerdictText(info, 'M'); ui.fw = null; renderFwButtons(); return; }
+  ui.fw = file; $('cachedFwStatus').textContent = t('fwPicked', { name: file.name, kb: Math.round(file.size / 1024), ver: info.version }); renderFwButtons();
 });
 $('btnPushOtaToEsp').addEventListener('click', async () => {
-  if (!ui.fw) return;
+  if (!ui.fw || fwBusyNow()) return;
   if (!cam.pin) { $('otaStatusLog').textContent = t('toastPinNeeded'); return; }
-  const btn = $('btnPushOtaToEsp'); btn.disabled = true; setProg('otaProgressBar', 0.01); $('otaStatusLog').textContent = t('fwSending');
-  const r = await camOta(ui.fw, ui.fw.name, (f) => setProg('otaProgressBar', Math.min(0.99, f)));
-  if (r.ok) { setProg('otaProgressBar', 1); $('otaStatusLog').textContent = t('fwOk'); }
-  else { setProg('otaProgressBar', 0); $('otaStatusLog').textContent = pinErr(r.status) || t('fwFail', { msg: r.status + ' ' + r.text }); btn.disabled = false; }
+  ui.fwSending = true; renderFwButtons(); setProg('otaProgressBar', 0.01); $('otaStatusLog').textContent = t('fwSending');
+  const r = await camOta(ui.fw, ui.fw.name, (f) => setProg('otaProgressBar', Math.min(0.99, f)), $('chkFwModeAny').checked);
+  ui.fwSending = false;
+  if (r.ok) {
+    setProg('otaProgressBar', 1); $('otaStatusLog').textContent = t('fwOk');
+    ui.fw = null; $('cachedFwStatus').textContent = ''; try { $('inputOtaBin').value = ''; } catch (e) { /* nic */ }      // foťák se restartuje; další nahrání chce znovu vybrat soubor
+  } else { setProg('otaProgressBar', 0); $('otaStatusLog').textContent = fwReplyText(r, 'M'); }
+  renderFwButtons();
+});
+
+$('inputSlaveBin').addEventListener('change', async (e) => {
+  const file = e.target.files[0]; if (!file) return;
+  const info = await inspectFirmwareFile(file, 'S', fwWantMode('S')); ui.sfwInfo = info;
+  ui.sfwMsg = '';
+  if (info.err) { $('cachedSlaveFwStatus').textContent = fwVerdictText(info, 'S'); ui.sfw = null; ui.sfwVer = ''; renderSlaveFw(); return; }
+  ui.sfw = file; ui.sfwVer = info.version; $('cachedSlaveFwStatus').textContent = t('fwPicked', { name: file.name, kb: Math.round(file.size / 1024), ver: info.version }); renderSlaveFw();
+});
+for (let i = 0; i < SFW_MODS; i++) $('chkSlaveFw' + i).addEventListener('change', renderFwButtons);
+// v3.7: změna „Přepínám režim napájení“ => vybrané soubory zkontrolovat znovu (s kontrolou režimu, nebo bez ní)
+$('chkFwModeAny').addEventListener('change', () => {
+  ['inputOtaBin', 'inputSlaveBin'].forEach((id) => { const el = $(id); if (el.files && el.files[0]) el.dispatchEvent(new Event('change')); });
+});
+$('btnPushSlaveOta').addEventListener('click', async () => {
+  if (!ui.sfw || fwBusyNow()) return;
+  const mask = sfwMask(); if (!mask) return;
+  if (!cam.pin) { ui.sfwMsg = t('toastPinNeeded'); renderSlaveFw(); return; }
+  const lens = []; for (let i = 0; i < SFW_MODS; i++) if (mask & (1 << i)) lens.push(i + 2);
+  if (!(await askConfirm(t('sfwConfirm', { ver: ui.sfwVer, lens: lens.join(', ') }), t('sfwSend')))) return;
+  ui.sfwSending = true; ui.sfwMsg = ''; renderFwButtons();
+  $('slaveOtaLog').textContent = ''; $('slaveOtaPer').textContent = ''; $('slaveOtaStage').textContent = t('sfwUploading', { pct: 0 }); setProg('slaveOtaProgressBar', 0.01);
+  const r = await camOtaSlaves(ui.sfw, ui.sfw.name, mask, (f) => { $('slaveOtaStage').textContent = t('sfwUploading', { pct: Math.round(100 * f) }); setProg('slaveOtaProgressBar', Math.min(0.99, f)); }, $('chkFwModeAny').checked);
+  ui.sfwSending = false;
+  if (r.ok) { $('slaveOtaStage').textContent = t('sfwStarted'); setProg('slaveOtaProgressBar', 0.02); }
+  else { ui.sfwMsg = fwReplyText(r, 'S'); $('slaveOtaStage').textContent = ''; setProg('slaveOtaProgressBar', 0); }
+  renderSlaveFw(); kickPoll();
+});
+$('btnSlaveOtaCancel').addEventListener('click', async () => {
+  if (!cam.pin) { toast(t('toastPinNeeded'), true); return; }
+  ui.sfwCancelling = true; renderSlaveFw();
+  try { await camSlaveOtaCancel(); } catch (e) { ui.sfwCancelling = false; toast(pinErr(e.status) || t('errGeneric', { msg: e.message }), true); renderSlaveFw(); }
+  kickPoll();
 });
 $('btnEspApply').addEventListener('click', () => { cam.base = $('espAddrInput').value.trim().replace(/\/+$/, ''); cam.failures = 0; cam.calibLoaded = false; saveSettings(); camPoll(); });
 $('btnEspMock').addEventListener('click', () => { cam.base = ''; $('espAddrInput').value = ''; cam.failures = 0; cam.calibLoaded = false; saveSettings(); camPoll(); });
@@ -655,23 +1019,48 @@ function pickRecorderMime() {
   for (const m of cands) { if (MediaRecorder.isTypeSupported(m)) return m; }
   return '';
 }
+// v3.7: VIDEO PRO SOCIÁLNÍ SÍTĚ. Jedna smyčka (1-2-3-4-3-2) trvá kolem 0,6 s a Instagram / TikTok tak krátké video odmítnou, proto se
+// opakuje celými smyčkami aspoň na zvolenou délku (state.vidLen; 0 = jedna smyčka). Poměr stran 4:5 nebo 9:16 je výřez z hledáčku
+// (4:3) v plné výšce, vodorovně vystředěný na bod, který zůstává na místě (kolem něj se scéna kývá).
+function videoPlan() {
+  const cycleMs = Math.max(1, timelineTotalMs()), want = state.vidLen > 0 ? state.vidLen * 1000 : cycleMs;
+  const cycles = Math.max(1, Math.ceil(want / cycleMs - 1e-6));
+  return { cycleMs: cycleMs, cycles: cycles, durationMs: Math.round(cycles * cycleMs) };
+}
+function videoCrop() {                                           // null = celý hledáček (4:3)
+  const a = VID_ASPECTS[state.vidAspect] || 4 / 3, cw = mainCanvas.width, ch = mainCanvas.height;
+  if (a >= cw / ch - 1e-3) return null;
+  const sw = Math.round(ch * a), bb = state.safeBlueBox, an = state.warpedMatchedPoints && state.warpedMatchedPoints[REF_CAM];
+  let px = cw / 2;
+  if (an && typeof an.x === 'number' && isFinite(an.x)) px = state.autoCrop && bb && bb.w > 0 ? (an.x + 0.5 - bb.x) * cw / bb.w : (an.x + 0.5) * cw / W;
+  const sx = Math.max(0, Math.min(cw - sw, Math.round(px - sw / 2)));
+  return { sx: sx, sw: sw, ch: ch, w: sw & ~1, h: ch & ~1 };       // sudé rozměry (kodéry H.264 liché nesnesou)
+}
 function recordVideoBlob() {                                     // vrací Promise<Blob>; nahrává se z hledáčku, celé cykly smyčky
   return new Promise((resolve, reject) => {
     if (typeof MediaRecorder === 'undefined' || !mainCanvas.captureStream) { reject(new Error('norec')); return; }
+    const crop = videoCrop(), src = crop ? document.createElement('canvas') : mainCanvas;
+    if (crop) { src.width = crop.w; src.height = crop.h; }
+    const sctx = crop ? src.getContext('2d') : null;
+    const copy = () => { if (crop) sctx.drawImage(mainCanvas, crop.sx, 0, crop.sw, crop.ch, 0, 0, crop.w, crop.h); };
     const mime = pickRecorderMime(), opts = mime ? { mimeType: mime, videoBitsPerSecond: 25000000 } : { videoBitsPerSecond: 25000000 };
-    let recorder; try { recorder = new MediaRecorder(mainCanvas.captureStream(60), opts); } catch (err) { reject(err); return; }
+    let recorder; try { recorder = new MediaRecorder(src.captureStream(60), opts); } catch (err) { reject(err); return; }
     state.mode = 'play'; state.pinnedFrame = null;
-    const cycleMs = timelineTotalMs(), cycles = Math.max(1, Math.round(3000 / cycleMs)), durationMs = Math.round(cycles * cycleMs), tl = buildTimeline();
+    const plan = videoPlan(), tl = buildTimeline();
     state.recording = true; state.seqPos = tl.length - 1; state.lastTick = 0; requestRedraw();
     const chunks = [];
+    let raf = 0;
+    const pump = () => { copy(); if (state.recording) raf = requestAnimationFrame(pump); };        // výřez se kopíruje z hledáčku každý snímek obrazovky
+    if (crop) { copy(); raf = requestAnimationFrame(pump); }
     recorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunks.push(e.data); };
     recorder.onstop = () => {
       const type = recorder.mimeType || mime || 'video/webm';
       try { recorder.stream.getTracks().forEach((tr) => tr.stop()); } catch (e) { /* nic */ }
+      if (raf) cancelAnimationFrame(raf);
       state.recording = false; requestRedraw(); resolve(new Blob(chunks, { type: type }));
     };
     recorder.start();
-    setTimeout(() => { if (recorder.state !== 'inactive') recorder.stop(); }, durationMs + 80);
+    setTimeout(() => { if (recorder.state !== 'inactive') recorder.stop(); }, plan.durationMs + 80);
   });
 }
 function exportBusy() { return state.recording || state.encodingGif || ui.saveBusy; }
@@ -679,39 +1068,54 @@ async function exportGifFlow() {
   const st = $('exportStatusText');
   if (exportBusy()) return;
   if (state.rawFrames.length < 4) { st.textContent = t('exportNeedSeries'); return; }
-  state.encodingGif = true; $('btnExportGif').disabled = true;
+  state.encodingGif = true; if ($('btnExportGif')) $('btnExportGif').disabled = true; if ($('btnStudioSave')) $('btnStudioSave').disabled = true;
   try {
     const blob = await buildGifBlob((phase, c) => { st.textContent = phase === 'render' ? t('gifRender', { i: c + 1 }) : t('gifEncode', { w: state.gifSize, h: Math.round(state.gifSize * 3 / 4) }); setProg('exportProg', phase === 'render' ? (c + 1) / 6 : 0.8); });
     downloadBlob(blob, fileBase() + '.gif'); setProg('exportProg', 1);
     st.textContent = t('gifDone', { size: fmtBytes(blob.size), w: state.gifSize, h: Math.round(state.gifSize * 3 / 4) });
   } catch (err) { st.textContent = t('exportFail', { msg: err && err.message ? err.message : err }); setProg('exportProg', 0); }
-  finally { state.encodingGif = false; $('btnExportGif').disabled = false; }
+  finally { state.encodingGif = false; if ($('btnExportGif')) $('btnExportGif').disabled = false; if ($('btnStudioSave')) $('btnStudioSave').disabled = false; }
 }
 async function exportVideoFlow() {
   const st = $('exportStatusText');
   if (exportBusy()) return;
   if (state.rawFrames.length < 4) { st.textContent = t('exportNeedSeries'); return; }
-  $('btnExportVideo').disabled = true; st.textContent = t('videoRec', { s: fmtNum(timelineTotalMs() * Math.max(1, Math.round(3000 / timelineTotalMs())) / 1000, 1) }); setProg('exportProg', 0.4);
+  if ($('btnExportVideo')) $('btnExportVideo').disabled = true; if ($('btnStudioSave')) $('btnStudioSave').disabled = true;
+  st.textContent = t('videoRec', { s: fmtNum(videoPlan().durationMs / 1000, 1) }); setProg('exportProg', 0.4);
   try {
     const blob = await recordVideoBlob(), ext = blob.type.indexOf('mp4') >= 0 ? 'mp4' : 'webm';
     downloadBlob(blob, fileBase() + '.' + ext); setProg('exportProg', 1);
     st.textContent = t('videoDone', { ext: ext.toUpperCase(), size: fmtBytes(blob.size) }) + (ext === 'webm' ? ' ' + t('videoWebm') : '');
   } catch (err) { st.textContent = err.message === 'norec' ? t('errNoRec') : t('exportFail', { msg: err.message }); setProg('exportProg', 0); }
-  finally { $('btnExportVideo').disabled = false; }
+  finally { if ($('btnExportVideo')) $('btnExportVideo').disabled = false; if ($('btnStudioSave')) $('btnStudioSave').disabled = false; }
 }
 async function shareFlow() {
-  if (exportBusy() || state.rawFrames.length < 4) return;
+  if (exportBusy() || state.rawFrames.length < 4) { if (state.rawFrames.length < 4) $('exportStatusText').textContent = t('exportNeedSeries'); return; }
+  const isMp4 = (ui.studioFmt || 'gif') === 'mp4';
   state.encodingGif = true;
-  try { const blob = await buildGifBlob(); const f = new File([blob], fileBase() + '.gif', { type: 'image/gif' }); await navigator.share({ files: [f], title: 'Wigglegram' }); }
+  try {
+    const blob = isMp4 ? await recordVideoBlob() : await buildGifBlob();
+    const ext = isMp4 ? (blob.type.indexOf('mp4') >= 0 ? 'mp4' : 'webm') : 'gif';
+    const f = new File([blob], fileBase() + '.' + ext, { type: blob.type || 'image/gif' });
+    if (navigator.canShare && navigator.canShare({ files: [f] })) {
+      await navigator.share({ files: [f], title: 'Parallax 3D' });
+    } else {
+      downloadBlob(blob, fileBase() + '.' + ext);
+      toast(t('gifDone', { size: fmtBytes(blob.size), w: state.gifSize, h: Math.round(state.gifSize * 3 / 4) }));
+    }
+  }
   catch (err) { if (err && err.name !== 'AbortError') toast(t('errGeneric', { msg: err.message }), true); }
   finally { state.encodingGif = false; }
 }
-$('btnExportGif').addEventListener('click', exportGifFlow);
-$('btnExportVideo').addEventListener('click', exportVideoFlow);
+if ($('btnExportGif')) $('btnExportGif').addEventListener('click', exportGifFlow);
+if ($('btnExportVideo')) $('btnExportVideo').addEventListener('click', exportVideoFlow);
+if ($('btnStudioSave')) $('btnStudioSave').addEventListener('click', () => { if ((ui.studioFmt || 'gif') === 'mp4') exportVideoFlow(); else exportGifFlow(); });
+if ($('btnExportFmt')) $('btnExportFmt').addEventListener('click', () => {
+  ui.studioFmt = (ui.studioFmt || 'gif') === 'gif' ? 'mp4' : 'gif';
+  if ($('exportFmtText')) $('exportFmtText').textContent = ui.studioFmt.toUpperCase();
+  saveSettings();
+});
 $('btnShare').addEventListener('click', shareFlow);
-(function () {                                                    // navigator.share se souborem umí jen HTTPS; na http://192.168.4.1 tlačítko není
-  try { const f = new File([new Blob(['x'], { type: 'image/gif' })], 'x.gif', { type: 'image/gif' }); if (navigator.canShare && navigator.canShare({ files: [f] })) $('btnShare').classList.remove('hidden'); } catch (e) { /* bez sdílení */ }
-})();
 
 // "Uložit" v galerii: hotové wigglegramy (GIF / MP4) nebo originální snímky (JPEG) do souborů telefonu; bez ZIPu
 async function saveSeriesFile(item, fmt, st) {
@@ -822,14 +1226,37 @@ $('btnOpenLensCal').addEventListener('click', openLensCal); $('btnSetLensCal').a
 // ==========================================================================
 // 10. NAVIGACE, PANELY, JAZYK, DEV
 // ==========================================================================
+function updateTopTitle() {
+  const el = $('topTitle'); if (!el) return;
+  const map = { studio: 'tabStudio', camera: 'tabCamera', gallery: 'tabGallery' };
+  el.textContent = t(map[ui.screen || 'studio'] || 'tabStudio');
+}
 function showScreen(name) {
   ui.screen = name;
   ['studio', 'camera', 'gallery'].forEach((n) => { $('screen' + n[0].toUpperCase() + n.slice(1)).classList.toggle('hidden', n !== name); $('tab' + n[0].toUpperCase() + n.slice(1)).classList.toggle('active', n === name); });
+  updateTopTitle();
   if (name === 'camera') { renderCamera(); camPoll(); }
   if (name === 'gallery') renderGallery();
   if (name === 'studio') { ui.lastShownFrame = -1; requestRedraw(); updatePivotMarker(); }
   try { window.scrollTo(0, 0); } catch (e) { /* nic */ }
 }
+if ($('btnTopBack')) $('btnTopBack').addEventListener('click', () => {
+  showScreen(ui.screen === 'studio' ? 'gallery' : 'studio');
+});
+function setStudioTool(tool) {
+  document.querySelectorAll('[data-tool]').forEach((b) => {
+    const on = b.getAttribute('data-tool') === tool;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+  document.querySelectorAll('.tool-pane').forEach((p) => {
+    p.classList.toggle('hidden', p.getAttribute('data-pane') !== tool);
+  });
+}
+document.querySelectorAll('[data-tool]').forEach((b) => b.addEventListener('click', () => setStudioTool(b.getAttribute('data-tool'))));
+if ($('btnLoopBoomerang2')) $('btnLoopBoomerang2').addEventListener('click', () => { state.loopMode = 'boomerang'; state.seqPos = 0; syncControls(); requestRedraw(); });
+if ($('btnLoopForward2')) $('btnLoopForward2').addEventListener('click', () => { state.loopMode = 'forward'; state.seqPos = 0; syncControls(); requestRedraw(); });
+if ($('btnOpenMoreSettings')) $('btnOpenMoreSettings').addEventListener('click', () => { $('btnGear').click(); });
 document.querySelectorAll('[data-go]').forEach((b) => b.addEventListener('click', () => showScreen(b.getAttribute('data-go'))));
 const OPEN_SHEETS = [];
 function openSheet(id) {
@@ -859,7 +1286,7 @@ $('btnLoopForward').addEventListener('click', () => { state.loopMode = 'forward'
 $('selectRawCam').addEventListener('change', (e) => { state.pinnedFrame = e.target.value === '' ? null : parseInt(e.target.value, 10); updatePins(); requestRedraw(); });
 
 function renderAllDynamic() {
-  renderLooks(); renderGallery(); renderCamera(); updateViewerName(); updateViewerInfo(); updatePivotButtons(); updatePins(); updateBatteryUI(); syncControls(); relabelDepthButtons();
+  renderLooks(); renderFilmLooks(); renderGallery(); renderCamera(); updateViewerName(); updateViewerInfo(); updatePivotButtons(); updatePins(); updateBatteryUI(); syncControls(); relabelDepthButtons(); updateTopTitle();
   $('langText').textContent = getLang() === 'cs' ? 'CZ' : 'EN'; document.documentElement.setAttribute('lang', getLang());
   const nc = $('selectNudgeCam'); [0, 2, 3].forEach((c, i) => { nc.options[i].textContent = t('adjustFrame', { n: c + 1 }); });
   ['frameStrip'].forEach((id) => $(id).setAttribute('aria-label', t('framesAria')));

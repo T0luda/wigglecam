@@ -1,5 +1,5 @@
 /* ============================================================================
- * WiggleCam 3D — scenes.js v1  (společný generátor testovacích scén; bez DOM, běží v prohlížeči i v Node)
+ * Parallax — scenes.js v1  (společný generátor testovacích scén; bez DOM, běží v prohlížeči i v Node)
  * Malý ray-caster se SKUTEČNOU paralaxou: 4 rovnoběžné kamery po 20 mm (-30/-10/10/30 mm), f = 616 px při 800x600 (~66° vodorovně).
  * Scény: "studio" = stůl s hračkami (0,2-0,9 m), "room" = pokoj (1-6,5 m), "street" = ulice (3-100 m a nekonečno).
  * Povrchy mají procedurální textury (dřevo, dlaždice, omítka, cihly, okna...), stíny a zakrytí okolním světlem se předpočítají do světelných
