@@ -1,4 +1,4 @@
-const CACHE_NAME = 'parallax-studio-v39';
+const CACHE_NAME = 'parallax-studio-v391';
 const ASSETS = ['./', './index.html', './style.css', './app.js', './engine.js', './camera.js', './store.js', './i18n.js', './scenes.js', './fwcheck.js', './manifest.json', './icon.svg'];
 
 self.addEventListener('install', (e) => {

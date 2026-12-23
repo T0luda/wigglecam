@@ -423,6 +423,7 @@ function updatePins() {
   $('stripMeta').textContent = state.sourceFrames.length ? (state.pinnedFrame === null ? t('stripPlay') : t('stripPinned', { n: state.pinnedFrame + 1 })) : '';
   if ($('btnFrameLeft')) $('btnFrameLeft').disabled = state.pinnedFrame === null || state.pinnedFrame <= 0 || state.sourceFrames.length < 4;
   if ($('btnFrameRight')) $('btnFrameRight').disabled = state.pinnedFrame === null || state.pinnedFrame >= 3 || state.sourceFrames.length < 4;
+  if ($('btnFrameAuto')) $('btnFrameAuto').disabled = state.sourceFrames.length < 4;
   if ($('btnFrameFlip')) $('btnFrameFlip').disabled = state.sourceFrames.length < 4;
 }
 async function reorderActiveSeries(order) {
@@ -450,6 +451,14 @@ if ($('btnFrameLeft')) $('btnFrameLeft').addEventListener('click', () => {
 if ($('btnFrameRight')) $('btnFrameRight').addEventListener('click', () => {
   const p = state.pinnedFrame; if (p === null || p >= 3) return;
   const ord = [0, 1, 2, 3]; [ord[p + 1], ord[p]] = [ord[p], ord[p + 1]]; reorderActiveSeries(ord);
+});
+if ($('btnFrameAuto')) $('btnFrameAuto').addEventListener('click', async () => {
+  if (!state.sourceFrames || state.sourceFrames.length !== 4 || typeof autoOrderCanvases !== 'function') return;
+  const r = autoOrderCanvases(state.sourceFrames);
+  if (!r.ok) { toast(t('toastOrderUnsure'), true); return; }
+  if (!r.reordered) { toast(t('toastOrderAlready')); return; }
+  await reorderActiveSeries(r.order);
+  toast(t('toastOrderFixed', { ord: r.order.map((i) => i + 1).join('→') }));
 });
 if ($('btnFrameFlip')) $('btnFrameFlip').addEventListener('click', () => reorderActiveSeries([3, 2, 1, 0]));
 function renderStrip() {

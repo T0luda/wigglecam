@@ -500,7 +500,7 @@ function parabolaOffset(zm, z0, zp) {          // vrchol paraboly přes 3 vzorky
 // Pyramida (1/2, 1/4 a 1/8) + globální hrubý posun každé fotky vůči REF_CAM (epipolární reference pro handheld).
 let _pyr = null;
 function globalShiftOnL3(A, B, w3, h3) {
-  const mx = 48, my = 18;
+  const mx = 56, my = 18;
   const tplW = w3 - 2 * mx, tplH = h3 - 2 * my;
   let sa = 0, saa = 0, n = 0;
   for (let y = my; y < my + tplH; y += 2) {
@@ -509,19 +509,29 @@ function globalShiftOnL3(A, B, w3, h3) {
   }
   const va = saa - sa * sa / n;
   if (va < FLAT_VAR * n) return { dx: 0, dy: 0, score: -1 };
+  const evalAt = (dx, dy) => {
+    let sb = 0, sbb = 0, sab = 0;
+    for (let y = my; y < my + tplH; y += 2) {
+      let ia = y * w3 + mx, ib = (y + dy) * w3 + mx + dx;
+      for (let x = 0; x < tplW; x += 2, ia += 2, ib += 2) {
+        const a = A[ia], b = B[ib]; sb += b; sbb += b * b; sab += a * b;
+      }
+    }
+    const vb = sbb - sb * sb / n;
+    return vb < FLAT_VAR * n ? -2 : (sab - sa * sb / n) / Math.sqrt(va * vb);
+  };
   let best = -2, bdx = 0, bdy = 0;
   for (let dy = -my; dy <= my; dy += 2) {
     for (let dx = -mx; dx <= mx; dx += 2) {
-      let sb = 0, sbb = 0, sab = 0;
-      for (let y = my; y < my + tplH; y += 2) {
-        let ia = y * w3 + mx, ib = (y + dy) * w3 + mx + dx;
-        for (let x = 0; x < tplW; x += 2, ia += 2, ib += 2) {
-          const a = A[ia], b = B[ib]; sb += b; sbb += b * b; sab += a * b;
-        }
-      }
-      const vb = sbb - sb * sb / n;
-      if (vb < FLAT_VAR * n) continue;
-      const z = (sab - sa * sb / n) / Math.sqrt(va * vb);
+      const z = evalAt(dx, dy);
+      if (z > best) { best = z; bdx = dx; bdy = dy; }
+    }
+  }
+  // Jemný průchod po 1 px na L3 (±2) => přesnost 8 HD px místo 16 HD px
+  const cx = bdx, cy = bdy;
+  for (let dy = Math.max(-my, cy - 2); dy <= Math.min(my, cy + 2); dy++) {
+    for (let dx = Math.max(-mx, cx - 2); dx <= Math.min(mx, cx + 2); dx++) {
+      const z = evalAt(dx, dy);
       if (z > best) { best = z; bdx = dx; bdy = dy; }
     }
   }
@@ -537,10 +547,10 @@ function pyramidFor(gray, w1, h1) {
   _pyr = { g: gray.slice(), L1: L1, L2: L2, L3: L3, globalShift: gsh };
   return _pyr;
 }
-// Automatické seřazení 4 handheld fotek zleva doprava — přísná 3-bodová validace (minScore >= 0.65, transitivní konzistence všech 6 párů <= 28 HD px, rozsah >= 24 HD px).
-// Když si algoritmus není na 99,9 % jistý, nechá původní pořadí (0 % riziko falešného rozházení).
+// Automatické seřazení 4 handheld fotek zleva doprava — přísná validace (minScore >= 0.65, transitivní konzistence, jasný odstup sousedů).
+// Když si algoritmus není jistý, nechá původní pořadí (0 % riziko falešného rozházení).
 function autoOrderHandheldGray(gray) {
-  if (!gray || gray.length !== 4) return { order: [0, 1, 2, 3], reordered: false, positions: [0, 0, 0, 0], minScore: 0, maxResid: 0 };
+  if (!gray || gray.length !== 4) return { order: [0, 1, 2, 3], reordered: false, ok: false, positions: [0, 0, 0, 0], minScore: 0, maxResid: 0, span: 0 };
   const w1 = W >> 1, h1 = H >> 1, w3 = W >> 3, h3 = H >> 3;
   const L3 = pyramidFor(gray, w1, h1).L3;
   const pairDx = Array.from({ length: 4 }, () => [0, 0, 0, 0]);
@@ -563,19 +573,22 @@ function autoOrderHandheldGray(gray) {
       if (r > maxResid) maxResid = r;
     }
   }
-  if (minScore < 0.65 || maxResid > 28) {
-    return { order: [0, 1, 2, 3], reordered: false, positions: pos.map((v) => v * 8), minScore: minScore, maxResid: maxResid };
-  }
   const order = [0, 1, 2, 3].sort((a, b) => pos[a] - pos[b]);
   const span = (pos[order[3]] - pos[order[0]]) * 8;
-  const reordered = span >= 24 && order.some((v, idx) => v !== idx);
-  return { order: reordered ? order : [0, 1, 2, 3], reordered: reordered, positions: pos.map((v) => v * 8), minScore: minScore, maxResid: maxResid };
+  const minGap = Math.min(pos[order[1]] - pos[order[0]], pos[order[2]] - pos[order[1]], pos[order[3]] - pos[order[2]]) * 8;
+  const residLim = Math.max(36, 0.22 * span);
+  const ok = minScore >= 0.65 && maxResid <= residLim && span >= 24 && minGap >= 8;
+  if (!ok) {
+    return { order: [0, 1, 2, 3], reordered: false, ok: false, positions: pos.map((v) => v * 8), minScore: minScore, maxResid: maxResid, span: span };
+  }
+  const reordered = order.some((v, idx) => v !== idx);
+  return { order: reordered ? order : [0, 1, 2, 3], reordered: reordered, ok: true, positions: pos.map((v) => v * 8), minScore: minScore, maxResid: maxResid, span: span };
 }
 function autoOrderCanvases(canvases) {
-  if (!canvases || canvases.length !== 4) return { canvases: canvases, order: [0, 1, 2, 3], reordered: false };
+  if (!canvases || canvases.length !== 4) return { canvases: canvases, order: [0, 1, 2, 3], reordered: false, ok: false };
   const gray = canvases.map((c) => rgbaToGray(c.getContext('2d').getImageData(0, 0, W, H).data));
   const r = autoOrderHandheldGray(gray);
-  return { canvases: r.order.map((i) => canvases[i]), order: r.order, reordered: r.reordered, positions: r.positions, minScore: r.minScore };
+  return { canvases: r.order.map((i) => canvases[i]), order: r.order, reordered: r.reordered, ok: r.ok, positions: r.positions, minScore: r.minScore, maxResid: r.maxResid };
 }
 // gray = pole 4 šedých snímků W*H; (px,py) = bod v referenční fotce. Vrací { points[4], step, flat, weak, ambiguous }
 function matchPivot(gray, px, py, opt) {
