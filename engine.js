@@ -13,18 +13,18 @@ const SIM_CAM_X = [-30, -10, 10, 30];        // polohy čoček v simulátoru (mm
 const MIN_MATCH_SCORE = 0.6;                 // pod touto korelací hlásíme slabou shodu
 const FLAT_VAR = 9;                          // rozptyl na pixel, pod kterým je vzorek "bez textury" (~ sigma 3)
 const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
-const HANDHELD_OPTS = { maxStep: 130 * S, searchX: 40 * S, searchY: 70 * S, vy: 18 };  // fotky z ruky: svislé ujetí až ~±70 HD px
+const HANDHELD_OPTS = { independent: true, maxStep: 130 * S, searchX: 40 * S, searchY: 70 * S, maxX: 420, maxY: 220, vy: 18 };  // fotky z ruky: nezávislé 2D hledání (nerovnoměrné kroky i svislé ujetí)
 const AUTO_PIVOT_MIN_SAMPLES = 3;            // Auto-pivot: nejbližší skupina vzorků o stejné hloubce, která má aspoň tolik členů, je hlavní objekt
 const AUTO_KT_IDENTITY = 0.0015;             // pod touto hodnotou theta považujeme deformaci za nulovou (< 1 px na okraji)
 
 // Vzhledové presety (vždy boomerang 1-2-3-4-3-2). fps = snímků za sekundu, hold = pauza na krajních snímcích (ms),
-// ks = násobek fyzikálně správného natočení (Auto lichoběžník; 1 = přesně jako při sbíhavých kamerách), k1 = posuvník (+ válec, - narovnání)
+// ks = násobek lichoběžníku (0 = čistý 2D posun bez zkreslení svislic jako Nishika/Nimslo; >0 jen pro volitelný efekt Hloubka/Portrét), k1 = posuvník (+ válec, - narovnání)
 const LOOK_PRESETS = {
-  party:    { fps: 10, hold: 0,   ks: 1,   k1: 0 },
-  smooth:   { fps: 7,  hold: 160, ks: 1,   k1: 0 },
-  snap:     { fps: 16, hold: 0,   ks: 1,   k1: 0 },
-  portrait: { fps: 8,  hold: 200, ks: 1.5, k1: 8 },
-  deep:     { fps: 9,  hold: 120, ks: 3,   k1: 0 }
+  party:    { fps: 10, hold: 0,   ks: 0,   k1: 0 },
+  smooth:   { fps: 7,  hold: 160, ks: 0,   k1: 0 },
+  snap:     { fps: 16, hold: 0,   ks: 0,   k1: 0 },
+  portrait: { fps: 8,  hold: 200, ks: 0.6, k1: 4 },
+  deep:     { fps: 9,  hold: 120, ks: 1.5, k1: 0 }
 };
 const FILM_LOOKS = {
   original:   { label: 'Original',    con: 1.00, sat: 1.00, r: 1.00, g: 1.00, b: 1.00, lift: 0,  warm: 0,  mono: false, vig: 0.00 },
@@ -37,11 +37,14 @@ const KS_MANUAL_PER_MULT = 12;               // v režimu Ručně odpovídá ná
 
 const state = {
   sourceFrames: [],    // 4 snímky tak, jak byly nahrány/vyfoceny (HD canvas)
-  rawFrames: [],       // snímky pro vykreslení (po kalibraci modulu a vyrovnání jasu)
+  rectifiedFrames: [], // 4 snímky po kalibraci modulu (před vyrovnáním jasu na společném překryvu)
+  rectifiedRgba: [],   // RGBA buffer rectifiedFrames pro rychlé vyrovnání jasu na safeBlueBox
+  rawFrames: [],       // snímky pro vykreslení (po kalibraci modulu a vyrovnání jasu na společném překryvu)
   grayFrames: [],      // šedotónové kopie (Uint8Array) pro hledání shody
   handheld: false,     // série z fotek z ruky => širší svislé hledání
-  equalize: true,      // vyrovnat jas/barvy mezi kamerami (každý senzor má vlastní auto-expozici)
+  equalize: true,      // vyrovnat jas/barvy mezi kamerami na společném překryvu (každý senzor má vlastní auto-expozici)
   eqApplied: false,
+  eqSig: '',           // podpis naposledy vyrovnaného překryvu (aby se při tahu posuvníku nepřepočítávalo zbytečně)
   framesVer: 0,        // v3.5: číslo sady snímků (roste při každém setRawFrames); předvykreslené snímky se podle něj zahazují
   rigOn: true,         // použít kalibraci modulu (svislý posun, náklon a měřítko čoček)
   rig: null,           // { cams:[{dy,roll,scale}x4] } dy v px při šířce 800, roll v rad
@@ -56,8 +59,8 @@ const state = {
   stepDxEstimate: 0,
   ktMode: 'auto',      // 'auto' = fyzikální natočení podle změřeného kroku a čočky, 'manual' = pevná síla v %
   ktShape: 'classic',  // v3.7: tvar lichoběžníku: 'classic' = původní rovnice (vodorovně 1 + 0,30·θ·x, výchozí: na rovnoběžné soustavě vychází lépe, viz test/keystone_compare.js), 'phys' = fyzikální homografie natočené kamery (1 − θ·x)
-  autoMult: 1.0,       // Auto: násobek fyzikálně správného natočení
-  keystoneStrength: 0.12,   // Ručně: pevná síla (1.0 = 100 %)
+  autoMult: 0.0,       // Auto: výchozí 0 = čistý 2D posun bez umělého lichoběžníku (Nishika/Nimslo); >0 v presetu Portrét/Hloubka
+  keystoneStrength: 0.0,    // Ručně: pevná síla (1.0 = 100 %)
   k1User: 0.0,         // k1 podle presetu / posuvníku (v rovnici; posuvník ukazuje -k1)
   k1Cal: 0.0,          // k1 z kalibrace čočky (kladné = narovnává soudek)
   lensK1: 0.0,         // k1 skutečně použité = k1Cal + k1User
@@ -131,8 +134,10 @@ function effectiveStep() {                      // společný krok rozteče (HD 
 }
 function getCamTheta(camIdx) {
   if (state.ktMode === 'auto') {
+    if (state.handheld) return 0; // u fotek z mobilu/ruky neznáme rozteč ani natočení (toe-in) => čistý posun bez umělého lichoběžníku
     const f = focalHD();
-    return (camIdx - 1.5) * state.autoMult * W * Math.abs(effectiveStep()) / (2 * f * f);
+    const th = (camIdx - 1.5) * state.autoMult * W * Math.abs(effectiveStep()) / (2 * f * f);
+    return Math.max(-0.14, Math.min(0.14, th));
   }
   return (camIdx - 1.5) * 0.055 * state.keystoneStrength;
 }
@@ -208,6 +213,7 @@ function rebuildWarpedCanvasesAndShifts() {
     state.finalShifts[cam] = { dx: anchor.x - state.warpedMatchedPoints[cam].x, dy: anchor.y - state.warpedMatchedPoints[cam].y };
   }
   recalcSafeBlueCropBox();
+  applyOverlapEqualization();                                       // v3.9: vyrovnání jasu/barev až na společném překryvu safeBlueBox!
   if (engineHooks.onRebuild) engineHooks.onRebuild();
 }
 let rebuildQueued = false;
@@ -491,68 +497,112 @@ function parabolaOffset(zm, z0, zp) {          // vrchol paraboly přes 3 vzorky
   return Math.max(-0.5, Math.min(0.5, 0.5 * (zm - zp) / d));
 }
 
-// Pyramida (1/2 a 1/4) se počítá jednou na sadu snímků; Auto-pivot a kalibrace volají matchPivot desítkykrát.
+// Pyramida (1/2, 1/4 a 1/8) + globální hrubý posun každé fotky vůči REF_CAM (epipolární reference pro handheld).
 let _pyr = null;
+function globalShiftOnL3(A, B, w3, h3) {
+  const mx = 48, my = 18;
+  const tplW = w3 - 2 * mx, tplH = h3 - 2 * my;
+  let sa = 0, saa = 0, n = 0;
+  for (let y = my; y < my + tplH; y += 2) {
+    let ia = y * w3 + mx;
+    for (let x = 0; x < tplW; x += 2, ia += 2) { const a = A[ia]; sa += a; saa += a * a; n++; }
+  }
+  const va = saa - sa * sa / n;
+  if (va < FLAT_VAR * n) return { dx: 0, dy: 0, score: -1 };
+  let best = -2, bdx = 0, bdy = 0;
+  for (let dy = -my; dy <= my; dy += 2) {
+    for (let dx = -mx; dx <= mx; dx += 2) {
+      let sb = 0, sbb = 0, sab = 0;
+      for (let y = my; y < my + tplH; y += 2) {
+        let ia = y * w3 + mx, ib = (y + dy) * w3 + mx + dx;
+        for (let x = 0; x < tplW; x += 2, ia += 2, ib += 2) {
+          const a = A[ia], b = B[ib]; sb += b; sbb += b * b; sab += a * b;
+        }
+      }
+      const vb = sbb - sb * sb / n;
+      if (vb < FLAT_VAR * n) continue;
+      const z = (sab - sa * sb / n) / Math.sqrt(va * vb);
+      if (z > best) { best = z; bdx = dx; bdy = dy; }
+    }
+  }
+  return { dx: bdx * 8, dy: bdy * 8, score: best };
+}
 function pyramidFor(gray, w1, h1) {
   if (_pyr && _pyr.g.length === gray.length && _pyr.g.every((g, i) => g === gray[i])) return _pyr;
-  const L1 = gray.map((g) => downsample2(g, W, H)), L2 = L1.map((g) => downsample2(g, w1, h1));
-  _pyr = { g: gray.slice(), L1: L1, L2: L2 };
+  const w2 = w1 >> 1, h2 = h1 >> 1, w3 = w2 >> 1, h3 = h2 >> 1;
+  const L1 = gray.map((g) => downsample2(g, W, H));
+  const L2 = L1.map((g) => downsample2(g, w1, h1));
+  const L3 = L2.map((g) => downsample2(g, w2, h2));
+  const gsh = L3.map((im, c) => (c === REF_CAM ? { dx: 0, dy: 0, score: 1 } : globalShiftOnL3(L3[REF_CAM], im, w3, h3)));
+  _pyr = { g: gray.slice(), L1: L1, L2: L2, L3: L3, globalShift: gsh };
   return _pyr;
+}
+// Automatické seřazení 4 handheld fotek zleva doprava — přísná 3-bodová validace (minScore >= 0.65, transitivní konzistence všech 6 párů <= 28 HD px, rozsah >= 24 HD px).
+// Když si algoritmus není na 99,9 % jistý, nechá původní pořadí (0 % riziko falešného rozházení).
+function autoOrderHandheldGray(gray) {
+  if (!gray || gray.length !== 4) return { order: [0, 1, 2, 3], reordered: false, positions: [0, 0, 0, 0], minScore: 0, maxResid: 0 };
+  const w1 = W >> 1, h1 = H >> 1, w3 = W >> 3, h3 = H >> 3;
+  const L3 = pyramidFor(gray, w1, h1).L3;
+  const pairDx = Array.from({ length: 4 }, () => [0, 0, 0, 0]);
+  let minScore = 1;
+  for (let i = 0; i < 4; i++) {
+    for (let j = i + 1; j < 4; j++) {
+      const sh = globalShiftOnL3(L3[i], L3[j], w3, h3);
+      if (sh.score < minScore) minScore = sh.score;
+      // sh.dx < 0 => obsah v j je posunutý doleva => kamera j je víc vpravo (+pos)
+      pairDx[i][j] = -sh.dx / 8;
+      pairDx[j][i] = sh.dx / 8;
+    }
+  }
+  const pos = [0, 1, 2, 3].map((k) => (pairDx[0][k] + pairDx[1][k] + pairDx[2][k] + pairDx[3][k]) / 4);
+  // Kontrola transitivní konzistence všech 6 dvojic: (pos[j] - pos[i]) musí sedět na přímo změřené pairDx[i][j]
+  let maxResid = 0;
+  for (let i = 0; i < 4; i++) {
+    for (let j = i + 1; j < 4; j++) {
+      const r = Math.abs((pos[j] - pos[i]) - pairDx[i][j]) * 8;
+      if (r > maxResid) maxResid = r;
+    }
+  }
+  if (minScore < 0.65 || maxResid > 28) {
+    return { order: [0, 1, 2, 3], reordered: false, positions: pos.map((v) => v * 8), minScore: minScore, maxResid: maxResid };
+  }
+  const order = [0, 1, 2, 3].sort((a, b) => pos[a] - pos[b]);
+  const span = (pos[order[3]] - pos[order[0]]) * 8;
+  const reordered = span >= 24 && order.some((v, idx) => v !== idx);
+  return { order: reordered ? order : [0, 1, 2, 3], reordered: reordered, positions: pos.map((v) => v * 8), minScore: minScore, maxResid: maxResid };
+}
+function autoOrderCanvases(canvases) {
+  if (!canvases || canvases.length !== 4) return { canvases: canvases, order: [0, 1, 2, 3], reordered: false };
+  const gray = canvases.map((c) => rgbaToGray(c.getContext('2d').getImageData(0, 0, W, H).data));
+  const r = autoOrderHandheldGray(gray);
+  return { canvases: r.order.map((i) => canvases[i]), order: r.order, reordered: r.reordered, positions: r.positions, minScore: r.minScore };
 }
 // gray = pole 4 šedých snímků W*H; (px,py) = bod v referenční fotce. Vrací { points[4], step, flat, weak, ambiguous }
 function matchPivot(gray, px, py, opt) {
-  const o = Object.assign({ ref: REF_CAM, maxStep: 100 * S, searchX: 16 * S, searchY: 20 * S, half: 20 * S, vy: 2 }, opt || {});
+  const o = Object.assign({ ref: REF_CAM, maxStep: 100 * S, searchX: 16 * S, searchY: 20 * S, half: 20 * S, vy: 2, independent: false, maxX: 420, maxY: 220 }, opt || {});
   const ref = o.ref;
-  const hs = Math.round(o.half), hs1 = Math.max(4, Math.round(hs / 2)), hs2 = Math.max(4, Math.round(hs / 4));
-  const w1 = W >> 1, h1 = H >> 1, w2 = W >> 2, h2 = H >> 2;
+  let hs = Math.round(o.half);
   const res = { points: [], step: 0, flat: false, weak: false, ambiguous: false, ref: ref, reason: '' };
-  for (let c = 0; c < 4; c++) res.points.push({ x: px, y: py, score: c === ref ? 1 : -1 });
+  for (let c = 0; c < 4; c++) res.points.push({ x: px, y: py, score: c === ref ? 1 : -1, fbErr: 0 });
   if (!patchInside(px, py, hs, W, H)) { res.flat = true; res.reason = 'okraj'; return res; }
-  if (patchVar(gray[ref], W, px, py, hs) < FLAT_VAR) { res.flat = true; res.reason = 'bez textury'; return res; }
+  // Adaptivní zvětšení okna, pokud uživatel klikl na jemný detail / méně texturované místo
+  if (patchVar(gray[ref], W, px, py, hs) < FLAT_VAR) {
+    const bigHs = Math.round(32 * S);
+    if (patchInside(px, py, bigHs, W, H) && patchVar(gray[ref], W, px, py, bigHs) >= FLAT_VAR) hs = bigHs;
+    else { res.flat = true; res.reason = 'bez textury'; return res; }
+  }
+  const hs1 = Math.max(4, Math.round(hs / 2)), hs2 = Math.max(4, Math.round(hs / 4));
+  const w1 = W >> 1, h1 = H >> 1, w2 = W >> 2, h2 = H >> 2, w3 = W >> 3, h3 = H >> 3;
 
-  const pyr = pyramidFor(gray, w1, h1), L1 = pyr.L1, L2 = pyr.L2;
+  const pyr = pyramidFor(gray, w1, h1), L1 = pyr.L1, L2 = pyr.L2, L3 = pyr.L3;
   const px1 = Math.round(px / 2), py1 = Math.round(py / 2), px2 = Math.round(px / 4), py2 = Math.round(py / 4);
+  const px3 = Math.round(px / 8), py3 = Math.round(py / 8);
   const others = [0, 1, 2, 3].filter((c) => c !== ref);
 
-  // 1) společný krok rozteče na 1/4 velikosti; všechny ostatní kamery musí souhlasit zároveň (kamera c leží (c-ref)*krok od reference)
-  const S2 = Math.round(o.maxStep / 4);
-  const sc = new Float32Array(2 * S2 + 1).fill(-2);
-  for (let s = -S2; s <= S2; s++) {
-    let sum = 0, ok = true;
-    for (let i = 0; i < others.length && ok; i++) {
-      const c = others[i], bx = px2 + (c - ref) * s;
-      let bestc = -2;
-      for (let dy = -o.vy; dy <= o.vy; dy++) {
-        if (!patchInside(bx, py2 + dy, hs2, w2, h2)) continue;
-        const z = znccPatch(L2[ref], L2[c], w2, px2, py2, bx, py2 + dy, hs2);
-        if (z > bestc) bestc = z;
-      }
-      if (bestc < -1.5) ok = false; else sum += bestc;
-    }
-    if (ok) sc[s + S2] = sum / others.length;
-  }
-  let bi = S2;
-  for (let i = 0; i < sc.length; i++) if (sc[i] > sc[bi]) bi = i;
-  let second = -2;
-  for (let i = 0; i < sc.length; i++) if (Math.abs(i - bi) > 3 && sc[i] > second) second = sc[i];
-  const s2 = bi - S2;
-  res.ambiguous = sc[bi] > 0 && second > 0.92 * sc[bi];
-
-  // 2) každý snímek zvlášť: 1/4 (široké okno) -> 1/2 (+-2) -> plné rozlišení (+-3) -> sub-pixel. Posuny se přenášejí relativně k referenci.
-  const sx2 = Math.round(o.searchX / 4) + 1, sy2 = Math.round(o.searchY / 4) + 1;
-  for (let i = 0; i < others.length; i++) {
-    const c = others[i], m = c - ref;
-    let a = -2, ax = m * s2, ay = 0;
-    for (let dy = -sy2; dy <= sy2; dy++) {
-      for (let dx = m * s2 - sx2; dx <= m * s2 + sx2; dx++) {
-        if (!patchInside(px2 + dx, py2 + dy, hs2, w2, h2)) continue;
-        const z = znccPatch(L2[ref], L2[c], w2, px2, py2, px2 + dx, py2 + dy, hs2);
-        if (z > a) { a = z; ax = dx; ay = dy; }
-      }
-    }
+  const refineFromL2 = (c, ax, ay) => {
     let b = -2, bx = 2 * ax, by = 2 * ay;
-    for (let dy = 2 * ay - 2; dy <= 2 * ay + 2; dy++) {
-      for (let dx = 2 * ax - 2; dx <= 2 * ax + 2; dx++) {
+    for (let dy = 2 * ay - 3; dy <= 2 * ay + 3; dy++) {
+      for (let dx = 2 * ax - 3; dx <= 2 * ax + 3; dx++) {
         if (!patchInside(px1 + dx, py1 + dy, hs1, w1, h1)) continue;
         const z = znccPatch(L1[ref], L1[c], w1, px1, py1, px1 + dx, py1 + dy, hs1);
         if (z > b) { b = z; bx = dx; by = dy; }
@@ -571,12 +621,188 @@ function matchPivot(gray, px, py, opt) {
       ox = parabolaOffset(znccPatch(gray[ref], gray[c], W, px, py, px + fx - 1, py + fy, hs), f, znccPatch(gray[ref], gray[c], W, px, py, px + fx + 1, py + fy, hs));
       oy = parabolaOffset(znccPatch(gray[ref], gray[c], W, px, py, px + fx, py + fy - 1, hs), f, znccPatch(gray[ref], gray[c], W, px, py, px + fx, py + fy + 1, hs));
     }
-    res.points[c] = { x: px + fx + ox, y: py + fy + oy, score: f };
+    return { x: px + fx + ox, y: py + fy + oy, score: f, fbErr: 0 };
+  };
+
+  // Forward-Backward Consistency Check (PRO standard z KLT/OpenCV):
+  // Z nalezeného bodu (cx, cy) v kameře c hledáme zpátky do ref; skutečný fyzický bod se vrátí na <= 2.5 px od (px, py).
+  const fbVerify = (c, cx, cy) => {
+    const cx1 = Math.round(cx / 2), cy1 = Math.round(cy / 2);
+    if (!patchInside(cx1, cy1, hs1, w1, h1)) return 99;
+    let b = -2, bx = px1, by = py1;
+    for (let dy = -6; dy <= 6; dy++) {
+      for (let dx = -6; dx <= 6; dx++) {
+        const tx = px1 + dx, ty = py1 + dy;
+        if (!patchInside(tx, ty, hs1, w1, h1)) continue;
+        const z = znccPatch(L1[c], L1[ref], w1, cx1, cy1, tx, ty, hs1);
+        if (z > b) { b = z; bx = tx; by = ty; }
+      }
+    }
+    const cxi = Math.round(cx), cyi = Math.round(cy);
+    if (!patchInside(cxi, cyi, hs, W, H)) return Math.hypot(2 * bx - px, 2 * by - py);
+    let f = -2, fx = 2 * bx, fy = 2 * by;
+    for (let dy = 2 * by - 3; dy <= 2 * by + 3; dy++) {
+      for (let dx = 2 * bx - 3; dx <= 2 * bx + 3; dx++) {
+        if (!patchInside(dx, dy, hs, W, H)) continue;
+        const z = znccPatch(gray[c], gray[ref], W, cxi, cyi, dx, dy, hs);
+        if (z > f) { f = z; fx = dx; fy = dy; }
+      }
+    }
+    return Math.hypot(fx - px, fy - py);
+  };
+
+  // Outlier Guard (ochrana proti okluzi 1 kamery ze 4):
+  // Když 2 ze 3 ostatních kamer sedí čistě (score >= 0.72, fbErr <= 4 px) a 1 kamera uletěla (okluze), zkusí lokálně kolem predikce ze zbylých kamer.
+  const applyOutlierGuard = () => {
+    const good = others.filter((c) => res.points[c].score >= 0.72 && res.points[c].fbErr <= 4.0);
+    const bad = others.filter((c) => res.points[c].score < 0.58 || res.points[c].fbErr > 8.0);
+    if (good.length < 2 || bad.length !== 1) return;
+    const bc = bad[0];
+    // odhad kroku dx/dy z dobrých kamer
+    let sx = 0, sy = 0;
+    good.forEach((c) => { sx += (res.points[c].x - px) / (c - ref); sy += (res.points[c].y - py) / (c - ref); });
+    const stepX = sx / good.length, stepY = sy / good.length;
+    const predX = px + (bc - ref) * stepX, predY = py + (bc - ref) * stepY;
+    // lokální ověření v +-18 HD px kolem predikce
+    const ax = Math.round((predX - px) / 4), ay = Math.round((predY - py) / 4);
+    let bestZ = -2, bestLx = ax, bestLy = ay;
+    for (let dy = ay - 4; dy <= ay + 4; dy++) {
+      for (let dx = ax - 4; dx <= ax + 4; dx++) {
+        if (!patchInside(px2 + dx, py2 + dy, hs2, w2, h2)) continue;
+        const z = znccPatch(L2[ref], L2[bc], w2, px2, py2, px2 + dx, py2 + dy, hs2);
+        if (z > bestZ) { bestZ = z; bestLx = dx; bestLy = dy; }
+      }
+    }
+    const cand = refineFromL2(bc, bestLx, bestLy);
+    cand.fbErr = fbVerify(bc, cand.x, cand.y);
+    if (cand.score >= 0.55 && cand.fbErr <= 5.0) {
+      res.points[bc] = cand;
+    } else if (patchInside(Math.round(predX), Math.round(predY), 4, W, H)) {
+      // okluze na této 1 kameře => bezpečná geometrická predikce místo skoku o 200 px
+      res.points[bc] = { x: predX, y: predY, score: Math.max(0.5, cand.score), fbErr: 0, predicted: true };
+    }
+  };
+
+  if (o.independent) {
+    // Režim pro fotky z ruky / mobilu (v3.9 PRO):
+    // 4úrovňová pyramida (1/8 kontext -> 1/4 top-4 -> 1/2 -> 1/1) + epipolární horizont + Forward-Backward check + Outlier Guard.
+    const maxMargin3 = Math.min(px3, w3 - 1 - px3, py3, h3 - 1 - py3);
+    const hs3 = Math.max(4, Math.min(10, maxMargin3)); // až 21x21 na 1/8 = 168x168 HD px kontextu
+    const rx3 = Math.round(o.maxX / 8), ry3 = Math.round(o.maxY / 8);
+    let anyAmb = false;
+    for (let i = 0; i < others.length; i++) {
+      const c = others[i];
+      const gsh = (ref === REF_CAM && pyr.globalShift && pyr.globalShift[c] && pyr.globalShift[c].score >= 0.45) ? pyr.globalShift[c] : null;
+      const gdy = gsh ? gsh.dy : 0;
+      const gdy3 = Math.round(gdy / 8);
+      const ryLoc = gsh ? Math.min(ry3, 14) : ry3;
+      const peaks = [];
+      for (let dy = gdy3 - ryLoc; dy <= gdy3 + ryLoc; dy++) {
+        for (let dx = -rx3; dx <= rx3; dx++) {
+          if (!patchInside(px3 + dx, py3 + dy, hs3, w3, h3)) continue;
+          const z = znccPatch(L3[ref], L3[c], w3, px3, py3, px3 + dx, py3 + dy, hs3);
+          if (z > 0.2) {
+            const dyPen = gsh ? Math.max(0, Math.abs(dy * 8 - gdy) - 24) * 0.0022 : 0;
+            peaks.push({ z: z, eff: z - dyPen, dx: dx, dy: dy });
+          }
+        }
+      }
+      peaks.sort((a, b) => b.eff - a.eff);
+      const cands = [];
+      for (let k = 0; k < peaks.length && cands.length < 4; k++) {
+        const p = peaks[k];
+        if (cands.every((q) => Math.hypot(p.dx - q.dx, p.dy - q.dy) >= 6)) cands.push(p);
+      }
+      if (!cands.length) cands.push({ z: -2, eff: -2, dx: 0, dy: gdy3 });
+      const refined2 = [];
+      const hs2c = Math.max(6, hs2);
+      for (let k = 0; k < cands.length; k++) {
+        const cx2 = 2 * cands[k].dx, cy2 = 2 * cands[k].dy;
+        let locZ = -2, locX = cx2, locY = cy2;
+        for (let dy = cy2 - 4; dy <= cy2 + 4; dy++) {
+          for (let dx = cx2 - 4; dx <= cx2 + 4; dx++) {
+            if (!patchInside(px2 + dx, py2 + dy, hs2c, w2, h2)) continue;
+            const z = znccPatch(L2[ref], L2[c], w2, px2, py2, px2 + dx, py2 + dy, hs2c);
+            if (z > locZ) { locZ = z; locX = dx; locY = dy; }
+          }
+        }
+        const dyPen2 = gsh ? Math.max(0, Math.abs(locY * 4 - gdy) - 24) * 0.0025 : 0;
+        refined2.push({ z: locZ, eff: locZ - dyPen2, x: locX, y: locY });
+      }
+      refined2.sort((a, b) => b.eff - a.eff);
+      // Forward-Backward check na top 2 kandidátech (pokud #1 selže v FB-checku, dá šanci #2!)
+      let chosen = refineFromL2(c, refined2[0].x, refined2[0].y);
+      chosen.fbErr = fbVerify(c, chosen.x, chosen.y);
+      let chosenEff = chosen.score - (gsh ? Math.max(0, Math.abs((chosen.y - py) - gdy) - 24) * 0.0025 : 0) - Math.max(0, chosen.fbErr - 3.0) * 0.04;
+      if (chosen.fbErr > 3.5 && refined2.length > 1) {
+        for (let k = 1; k < Math.min(3, refined2.length); k++) {
+          const alt = refineFromL2(c, refined2[k].x, refined2[k].y);
+          alt.fbErr = fbVerify(c, alt.x, alt.y);
+          const altEff = alt.score - (gsh ? Math.max(0, Math.abs((alt.y - py) - gdy) - 24) * 0.0025 : 0) - Math.max(0, alt.fbErr - 3.0) * 0.04;
+          if (altEff > chosenEff) { chosen = alt; chosenEff = altEff; }
+        }
+      }
+      let second2 = -2;
+      for (let k = 1; k < refined2.length; k++) {
+        if (Math.hypot(refined2[k].x - refined2[0].x, refined2[k].y - refined2[0].y) >= 8) { second2 = refined2[k].z; break; }
+      }
+      if (refined2[0].z > 0 && second2 > 0.94 * refined2[0].z && chosen.fbErr > 2.5) anyAmb = true;
+      res.points[c] = chosen;
+    }
+    applyOutlierGuard();
+    res.ambiguous = anyAmb;
+    let stepSum = 0;
+    for (let i = 0; i < others.length; i++) { const c = others[i]; stepSum += (res.points[c].x - px) / (c - ref); }
+    res.step = stepSum / others.length;
+    res.weak = others.some((c) => res.points[c].score < MIN_MATCH_SCORE && !res.points[c].predicted);
+    return res;
   }
+
+  // 1) společný krok rozteče na 1/4 velikosti (pevná 4-čočková soustava Parallax); toleruje 1 krajní fotku mimo okraj
+  const S2 = Math.round(o.maxStep / 4);
+  const sc = new Float32Array(2 * S2 + 1).fill(-2);
+  for (let s = -S2; s <= S2; s++) {
+    let sum = 0, valid = 0;
+    for (let i = 0; i < others.length; i++) {
+      const c = others[i], bx = px2 + (c - ref) * s;
+      let bestc = -2;
+      for (let dy = -o.vy; dy <= o.vy; dy++) {
+        if (!patchInside(bx, py2 + dy, hs2, w2, h2)) continue;
+        const z = znccPatch(L2[ref], L2[c], w2, px2, py2, bx, py2 + dy, hs2);
+        if (z > bestc) bestc = z;
+      }
+      if (bestc > -1.5) { sum += bestc; valid++; }
+    }
+    if (valid >= 2) sc[s + S2] = (sum / valid) - (others.length - valid) * 0.08;
+  }
+  let bi = S2;
+  for (let i = 0; i < sc.length; i++) if (sc[i] > sc[bi]) bi = i;
+  let second = -2;
+  for (let i = 0; i < sc.length; i++) if (Math.abs(i - bi) > 3 && sc[i] > second) second = sc[i];
+  const s2 = bi - S2;
+  res.ambiguous = sc[bi] > 0 && second > 0.92 * sc[bi];
+
+  // 2) každý snímek zvlášť: 1/4 (široké okno) -> 1/2 (+-3) -> plné rozlišení (+-3) -> sub-pixel + FB check + Outlier Guard.
+  const sx2 = Math.round(o.searchX / 4) + 1, sy2 = Math.round(o.searchY / 4) + 1;
+  for (let i = 0; i < others.length; i++) {
+    const c = others[i], m = c - ref;
+    let a = -2, ax = m * s2, ay = 0;
+    for (let dy = -sy2; dy <= sy2; dy++) {
+      for (let dx = m * s2 - sx2; dx <= m * s2 + sx2; dx++) {
+        if (!patchInside(px2 + dx, py2 + dy, hs2, w2, h2)) continue;
+        const z = znccPatch(L2[ref], L2[c], w2, px2, py2, px2 + dx, py2 + dy, hs2);
+        if (z > a) { a = z; ax = dx; ay = dy; }
+      }
+    }
+    const pt = refineFromL2(c, ax, ay);
+    pt.fbErr = fbVerify(c, pt.x, pt.y);
+    res.points[c] = pt;
+  }
+  applyOutlierGuard();
   let stepSum = 0;
   for (let i = 0; i < others.length; i++) { const c = others[i]; stepSum += (res.points[c].x - px) / (c - ref); }
   res.step = stepSum / others.length;
-  res.weak = others.some((c) => res.points[c].score < MIN_MATCH_SCORE);
+  res.weak = others.some((c) => res.points[c].score < MIN_MATCH_SCORE && !res.points[c].predicted);
   return res;
 }
 
@@ -607,13 +833,44 @@ function findRedPointAcross4Frames(pivX, pivY) {
 // (celá mřížka až když tam nic spolehlivého není). Spolehlivé vzorky se seřadí od nejbližšího (největší krok) a seskupí podle
 // hloubky; vybere se nejbližší skupina s aspoň AUTO_PIVOT_MIN_SAMPLES členy (ne osamělý bod v popředí ani pozadí). V ní se vezme
 // vzorek v prostřední hloubce nejblíž středu záběru. Nic spolehlivého: nejlépe shodný vzorek, jinak střed.
+// Shi-Tomasi / 2D rohový snapping v okolí buňky mřížky na L2 (1/4):
+// Místo slepého bodu na zdi najde nejvýraznější 2D roh (silný gradient v X i Y současně) uvnitř buňky.
+function snapToCornerL2(L2ref, w2, h2, cx, cy, rad) {
+  let best = 0, bx = cx, by = cy;
+  const x0 = Math.max(10, cx - rad), x1 = Math.min(w2 - 11, cx + rad);
+  const y0 = Math.max(10, cy - rad), y1 = Math.min(h2 - 11, cy + rad);
+  for (let y = y0; y <= y1; y += 2) {
+    for (let x = x0; x <= x1; x += 2) {
+      let sxx = 0, syy = 0, sxy = 0;
+      for (let dy = -2; dy <= 2; dy++) {
+        const row = (y + dy) * w2;
+        for (let dx = -2; dx <= 2; dx++) {
+          const i = row + x + dx;
+          const gx = L2ref[i + 1] - L2ref[i - 1];
+          const gy = L2ref[i + w2] - L2ref[i - w2];
+          sxx += gx * gx; syy += gy * gy; sxy += gx * gy;
+        }
+      }
+      // menší vlastní číslo strukturního tenzoru (Shi-Tomasi corner response)
+      const tr = sxx + syy, disc = Math.sqrt(Math.max(0, (sxx - syy) * (sxx - syy) + 4 * sxy * sxy));
+      const lamMin = 0.5 * (tr - disc);
+      if (lamMin > best) { best = lamMin; bx = x; by = y; }
+    }
+  }
+  return best > 400 ? { x: bx * 4, y: by * 4 } : { x: cx * 4, y: cy * 4 };
+}
 const AUTO_COLS = 7, AUTO_ROWS = 5;
-function autoPivotCandidate(gray, i, j) {           // jeden vzorek mřížky (sloupec i, řádek j): shoda přes čtyři snímky
+function autoPivotCandidate(gray, i, j) {           // jeden vzorek mřížky (sloupec i, řádek j): snap na 2D roh + shoda přes čtyři snímky
   const others = [0, 1, 2, 3].filter((c) => c !== REF_CAM);
-  const px = Math.round(W * (0.2 + 0.6 * i / (AUTO_COLS - 1))), py = Math.round(H * (0.22 + 0.56 * j / (AUTO_ROWS - 1)));
+  const gx = Math.round(W * (0.2 + 0.6 * i / (AUTO_COLS - 1))), gy = Math.round(H * (0.22 + 0.56 * j / (AUTO_ROWS - 1)));
+  const w1 = W >> 1, h1 = H >> 1, w2 = W >> 2, h2 = H >> 2;
+  const pyr = pyramidFor(gray, w1, h1);
+  const snapped = snapToCornerL2(pyr.L2[REF_CAM], w2, h2, Math.round(gx / 4), Math.round(gy / 4), 12);
+  const px = snapped.x, py = snapped.y;
   const r = matchPivot(gray, px, py, state.handheld ? HANDHELD_OPTS : null);
   const sc = Math.min.apply(null, others.map((c) => r.points[c].score));
-  return { x: px, y: py, step: r.step, score: sc, flat: r.flat, central: i >= 1 && i <= AUTO_COLS - 2 && j >= 1 && j <= AUTO_ROWS - 2, ok: !r.flat && !r.weak && !r.ambiguous };
+  const maxFb = Math.max.apply(null, others.map((c) => r.points[c].fbErr || 0));
+  return { x: px, y: py, step: r.step, score: sc, flat: r.flat, central: i >= 1 && i <= AUTO_COLS - 2 && j >= 1 && j <= AUTO_ROWS - 2, ok: !r.flat && !r.weak && !r.ambiguous && maxFb <= 4.0 };
 }
 function autoPivotChoose(cand) {                    // z vzorků vybere bod (čistá funkce)
   const choose = (pool) => {
@@ -676,9 +933,11 @@ function rgbaToGray(d) {
   return g;
 }
 // Každý senzor má vlastní auto-expozici i vyvážení bílé => mezi snímky jsou rozdíly jasu/barev, které by ve wiggle blikaly.
-// Vyrovnání: lineární transformace každého kanálu tak, aby střední hodnota a rozptyl (uprostřed záběru) seděly na referenční Fotku 2.
-function channelStats(d) {
-  const x0 = Math.floor(W * 0.2), x1 = Math.floor(W * 0.8), y0 = Math.floor(H * 0.2), y1 = Math.floor(H * 0.8);
+// v3.9: Statistiky R/G/B se počítají PŘESNĚ na společném překryvu (safeBlueBox posunutý o finalShifts každého snímku),
+// takže všechny 4 fotky se srovnávají na identickém výřezu scény (i při velkém posunu bez falešného ztmavení!).
+function channelStatsBox(d, x0, y0, x1, y1) {
+  x0 = Math.max(0, Math.min(W - 1, Math.floor(x0))); x1 = Math.max(x0 + 1, Math.min(W, Math.ceil(x1)));
+  y0 = Math.max(0, Math.min(H - 1, Math.floor(y0))); y1 = Math.max(y0 + 1, Math.min(H, Math.ceil(y1)));
   const sum = [0, 0, 0], sq = [0, 0, 0];
   let n = 0;
   for (let y = y0; y < y1; y += 3) {
@@ -688,11 +947,13 @@ function channelStats(d) {
       n++;
     }
   }
+  if (!n) return { mean: [128, 128, 128], std: [40, 40, 40] };
   const mean = sum.map((s) => s / n);
   return { mean: mean, std: sq.map((q, c) => Math.sqrt(Math.max(1, q / n - mean[c] * mean[c]))) };
 }
+function channelStats(d) { return channelStatsBox(d, W * 0.2, H * 0.2, W * 0.8, H * 0.8); }
 function equalizedCopy(canvas, rgba, st, ref) {
-  const gains = [0, 1, 2].map((c) => Math.max(0.6, Math.min(1.6, ref.std[c] / st.std[c])));
+  const gains = [0, 1, 2].map((c) => Math.max(0.75, Math.min(1.35, ref.std[c] / st.std[c])));
   const dm = [0, 1, 2].map((c) => Math.abs(ref.mean[c] - st.mean[c]));
   if (Math.max.apply(null, gains.map((g) => Math.abs(g - 1))) < 0.015 && Math.max.apply(null, dm) < 1.5) return canvas;   // prakticky shodné
   const lut = [0, 1, 2].map((c) => { const l = new Uint8ClampedArray(256); for (let v = 0; v < 256; v++) l[v] = gains[c] * (v - st.mean[c]) + ref.mean[c]; return l; });
@@ -700,6 +961,30 @@ function equalizedCopy(canvas, rgba, st, ref) {
   for (let i = 0; i < o.length; i += 4) { o[i] = lut[0][rgba[i]]; o[i + 1] = lut[1][rgba[i + 1]]; o[i + 2] = lut[2][rgba[i + 2]]; o[i + 3] = 255; }
   g.putImageData(img, 0, 0);
   return out;
+}
+function applyOverlapEqualization() {
+  if (!state.rectifiedFrames || state.rectifiedFrames.length < 4 || !state.rectifiedRgba || state.rectifiedRgba.length < 4) return;
+  if (!state.equalize) {
+    if (state.eqApplied || state.eqSig !== 'off') {
+      state.rawFrames = state.rectifiedFrames.slice();
+      state.eqApplied = false; state.eqSig = 'off'; state.framesVer++;
+    }
+    return;
+  }
+  const bb = state.safeBlueBox || { x: W * 0.2, y: H * 0.2, w: W * 0.6, h: H * 0.6 };
+  const sh = state.finalShifts;
+  const sig = state.rectifiedFrames[0] ? ([Math.round(bb.x / 8), Math.round(bb.y / 8), Math.round(bb.w / 8), Math.round(bb.h / 8)].concat(sh.map((s) => Math.round(s.dx / 8) + ',' + Math.round(s.dy / 8))).join('|')) : '';
+  if (sig && sig === state.eqSig) return; // překryv se nezměnil => nepřepočítávat
+  const stats = state.rectifiedRgba.map((rgba, c) => {
+    const dx = sh[c] ? sh[c].dx : 0, dy = sh[c] ? sh[c].dy : 0;
+    return channelStatsBox(rgba, bb.x - dx, bb.y - dy, bb.x + bb.w - dx, bb.y + bb.h - dy);
+  });
+  const next = state.rectifiedFrames.slice();
+  for (let c = 0; c < 4; c++) if (c !== REF_CAM) next[c] = equalizedCopy(state.rectifiedFrames[c], state.rectifiedRgba[c], stats[c], stats[REF_CAM]);
+  state.rawFrames = next;
+  state.eqApplied = next.some((f, i) => f !== state.rectifiedFrames[i]);
+  state.eqSig = sig;
+  state.framesVer++;
 }
 // Kalibrace modulu: čočky nejsou nalepené dokonale => každý snímek má svislý posun dy (px při šířce 800), náklon roll (rad) a měřítko scale
 // vůči referenční Fotce 2. Transformace zdroj -> srovnaný snímek: otočení o roll a změna měřítka kolem středu + svislý posun.
@@ -722,13 +1007,12 @@ function setRawFrames(canvases, opts) {
   const useRig = state.rigOn && state.rig && o.rig !== false;
   const rectified = canvases.map((c, i) => (useRig ? rectifyFrame(c, i, state.rig) : c));
   const rgba = rectified.map((c) => c.getContext('2d').getImageData(0, 0, W, H).data);
+  state.rectifiedFrames = rectified;
+  state.rectifiedRgba = rgba;
   state.grayFrames = rgba.map(rgbaToGray);                      // ZNCC je vůči jasu/kontrastu odolná => stačí šedá z originálu
   state.rawFrames = rectified.slice();
-  if (state.equalize) {
-    const stats = rgba.map(channelStats);
-    for (let c = 0; c < 4; c++) if (c !== REF_CAM) state.rawFrames[c] = equalizedCopy(rectified[c], rgba[c], stats[c], stats[REF_CAM]);
-  }
-  state.eqApplied = state.rawFrames.some((f, i) => f !== rectified[i]);
+  state.eqSig = '';
+  state.eqApplied = false;
   state.framesVer++;
 }
 // Odhad kalibrace modulu ze série vyfocené na ROVNÝ TEXTUROVANÝ povrch (noviny, zeď s omítkou) z 30-80 cm.
@@ -770,8 +1054,10 @@ function estimateRig(gray, opts) {
     }
     if (!fit) { allOk = false; return; }
     const sc = 1 + fit.c2;
-    res.cams[c] = { dy: fit.c0 / S, roll: fit.c1 / sc, scale: sc, rms: fit.sigma / S, n: use.length };
-    if (use.length < 12 || fit.sigma / S > 1.0) allOk = false;
+    const dy800 = fit.c0 / S, rollRad = fit.c1 / sc, rms800 = fit.sigma / S;
+    res.cams[c] = { dy: dy800, roll: rollRad, scale: sc, rms: rms800, n: use.length };
+    // Fyzikální sanity-limity: odmítne nesmyslnou kalibraci (špatný terč / příliš blízko)
+    if (use.length < 12 || rms800 > 1.0 || Math.abs(dy800) > 60 || Math.abs(rollRad) > 0.10 || sc < 0.92 || sc > 1.08) allOk = false;
   });
   res.ok = allOk;
   if (!allOk) res.note = 'weak';

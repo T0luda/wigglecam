@@ -109,11 +109,16 @@
             </div>
           </div>
 
-          <!-- 2. FRAMES (4 thumbnails + tap-to-pin) -->
+          <!-- 2. FRAMES (4 thumbnails + tap-to-pin + manual order) -->
           <div class="tool-pane hidden" data-pane="frames">
             <div class="strip-row">
               <div id="frameStrip" class="strip" aria-label="Frames"></div>
               <div class="strip-meta" id="stripMeta"></div>
+            </div>
+            <div class="row-actions" id="frameOrderBar">
+              <button id="btnFrameLeft" class="btn btn-glass btn-sm" type="button" disabled data-i18n-title="frameMoveL">◀</button>
+              <button id="btnFrameRight" class="btn btn-glass btn-sm" type="button" disabled data-i18n-title="frameMoveR">▶</button>
+              <button id="btnFrameFlip" class="btn btn-glass btn-sm" type="button" data-i18n="frameFlip"></button>
             </div>
           </div>
 
@@ -354,6 +359,7 @@
       </div>
       <button id="btnSaveLast" class="btn btn-primary btn-sm" type="button"><svg class="ic"><use href="#i-download"/></svg><span data-i18n="saveLast"></span></button>
       <button id="btnSaveAll" class="btn btn-glass btn-sm" type="button"><svg class="ic"><use href="#i-download"/></svg><span data-i18n="saveAll"></span></button>
+      <label class="btn btn-glass btn-sm" for="inputCustomPhotos"><svg class="ic"><use href="#i-upload"/></svg><span data-i18n="emptyUpload"></span></label>
     </div>
     <div class="exportline"><div class="prog"><div id="saveProg" class="prog-bar"></div></div><div id="saveStatusText" class="small"></div></div>
     <div id="galleryGrid" class="gallery"></div>
@@ -529,12 +535,12 @@
     </div>
   </div>
 </div>
-<script src="i18n.js"></script>
-<script src="scenes.js"></script>
-<script src="engine.js"></script>
-<script src="store.js"></script>
-<script src="fwcheck.js"></script>
-<script src="camera.js"></script>
-<script src="app.js"></script>
+<script src="i18n.js?v=3.9.0"></script>
+<script src="scenes.js?v=3.9.0"></script>
+<script src="engine.js?v=3.9.0"></script>
+<script src="store.js?v=3.9.0"></script>
+<script src="fwcheck.js?v=3.9.0"></script>
+<script src="camera.js?v=3.9.0"></script>
+<script src="app.js?v=3.9.0"></script>
 </body>
 </html>

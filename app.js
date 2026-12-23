@@ -313,7 +313,7 @@ async function openSeries(item, preloaded) {
 function pivotSig(item) {
   let rg = '-';
   try { if (state.rigOn && state.rig && item && item.src === 'camera') rg = JSON.stringify((state.rig.cams || []).map((c) => [c.dy, c.roll, c.scale].map((v) => Math.round((v || 0) * 1e4)))); } catch (e) { /* nic */ }
-  return (state.handheld ? 'h' : 'r') + '|' + rg + '|v1';
+  return (state.handheld ? 'h' : 'r') + '|' + rg + '|v3';
 }
 function autoPivotCached(item) { const a = item && item.autoPivot; return a && a.sig === pivotSig(item) && typeof a.x === 'number' ? a : null; }
 function setPivotBusy(on, frac) {
@@ -363,7 +363,7 @@ async function deleteSeries(key) {
   renderGallery(); renderCamera();
 }
 function clearViewer() {
-  ui.activeKey = null; ui.openToken++; ui.pivotJob++; setPivotBusy(false); state.rawFrames = []; state.sourceFrames = []; state.grayFrames = []; invalidateWarpCache();
+  ui.activeKey = null; ui.openToken++; ui.pivotJob++; setPivotBusy(false); state.rawFrames = []; state.rectifiedFrames = []; state.rectifiedRgba = []; state.sourceFrames = []; state.grayFrames = []; state.eqSig = ''; invalidateWarpCache();
   mainCtx.fillStyle = '#0d0e0f'; mainCtx.fillRect(0, 0, W, H);
   $('emptyState').classList.remove('hidden'); updateViewerName(); renderStrip(); pivotMarker.classList.add('hidden');
 }
@@ -418,7 +418,40 @@ function buildStrip() {
     strip.appendChild(b); ui.thumbCanvases.push({ btn: b, canvas: c });
   }
 }
-function updatePins() { ui.thumbCanvases.forEach((th, i) => th.btn.classList.toggle('pin', state.pinnedFrame === i)); $('stripMeta').textContent = state.sourceFrames.length ? (state.pinnedFrame === null ? t('stripPlay') : t('stripPinned', { n: state.pinnedFrame + 1 })) : ''; }
+function updatePins() {
+  ui.thumbCanvases.forEach((th, i) => th.btn.classList.toggle('pin', state.pinnedFrame === i));
+  $('stripMeta').textContent = state.sourceFrames.length ? (state.pinnedFrame === null ? t('stripPlay') : t('stripPinned', { n: state.pinnedFrame + 1 })) : '';
+  if ($('btnFrameLeft')) $('btnFrameLeft').disabled = state.pinnedFrame === null || state.pinnedFrame <= 0 || state.sourceFrames.length < 4;
+  if ($('btnFrameRight')) $('btnFrameRight').disabled = state.pinnedFrame === null || state.pinnedFrame >= 3 || state.sourceFrames.length < 4;
+  if ($('btnFrameFlip')) $('btnFrameFlip').disabled = state.sourceFrames.length < 4;
+}
+async function reorderActiveSeries(order) {
+  const it = activeItem();
+  if (!state.sourceFrames || state.sourceFrames.length !== 4) return;
+  const newCanvases = order.map((i) => state.sourceFrames[i]);
+  if (it && Array.isArray(it.frames) && it.frames.length === 4) {
+    it.frames = order.map((i) => it.frames[i]);
+    it.thumb = await makeThumb(newCanvases[REF_CAM]);
+    if (it._url) { URL.revokeObjectURL(it._url); it._url = ''; }
+    it.autoPivot = null;
+    persistActiveSoon();
+  }
+  const prevPin = state.pinnedFrame;
+  setRawFrames(newCanvases, { rig: it && it.src === 'camera' });
+  state.pinnedFrame = prevPin === null ? null : order.indexOf(prevPin);
+  if (state.pivotMode === 'manual') findRedPointAcross4Frames(state.pivotPoint.x, state.pivotPoint.y);
+  else { findRedPointAcross4Frames(W / 2, H / 2); runAutoPivot(it); }
+  renderStrip(); renderGallery(); requestRedraw();
+}
+if ($('btnFrameLeft')) $('btnFrameLeft').addEventListener('click', () => {
+  const p = state.pinnedFrame; if (p === null || p <= 0) return;
+  const ord = [0, 1, 2, 3]; [ord[p - 1], ord[p]] = [ord[p], ord[p - 1]]; reorderActiveSeries(ord);
+});
+if ($('btnFrameRight')) $('btnFrameRight').addEventListener('click', () => {
+  const p = state.pinnedFrame; if (p === null || p >= 3) return;
+  const ord = [0, 1, 2, 3]; [ord[p + 1], ord[p]] = [ord[p], ord[p + 1]]; reorderActiveSeries(ord);
+});
+if ($('btnFrameFlip')) $('btnFrameFlip').addEventListener('click', () => reorderActiveSeries([3, 2, 1, 0]));
 function renderStrip() {
   ui.thumbCanvases.forEach((th, i) => {
     const g = th.canvas.getContext('2d'); g.fillStyle = '#0d0e0f'; g.fillRect(0, 0, 128, 96);
@@ -434,7 +467,8 @@ function updateSpreadNote() {
   el.classList.toggle('hidden', !show); el.textContent = show ? t('spreadNote', { ms: fmtNum(ms, 0) }) : '';
 }
 function updateViewerName() { updateSpreadNote(); const it = activeItem(); $('viewerName').textContent = it ? t('viewerNo', { n: pad3(it.no) }) : ''; $('viewerName').classList.toggle('hidden', !it); }
-function depthText() {                                           // odhad vzdálenosti bodu z kroku: Z = f * B / krok
+function depthText() {                                           // odhad vzdálenosti bodu z kroku: Z = f * B / krok (jen pro pevný foťák s 20 mm roztečí)
+  if (state.handheld) return '';
   const step = Math.abs(effectiveStep()) / S;
   if (!(step > 0.8)) return '';
   const f800 = 400 / Math.tan(state.hfov * Math.PI / 360), z = f800 * BASELINE_MM / step / 1000;
@@ -481,11 +515,29 @@ function updatePivotMarker() {
 // ==========================================================================
 // 5. VÝBĚR BODU: klepnutí/tažení v obraze + 4× lupa (výběr se dělá na referenční Fotce 2)
 // ==========================================================================
+function clampPivotCoords(x, y) {
+  const m = Math.round(20 * S) + 2;                              // vzorek musí být celý ve snímku
+  return { x: Math.max(m, Math.min(W - 1 - m, x)), y: Math.max(m, Math.min(H - 1 - m, y)) };
+}
 function getCanvasCoords(clientX, clientY) {
   const rect = mainCanvas.getBoundingClientRect();
   const x = ((clientX - rect.left) / rect.width) * W, y = ((clientY - rect.top) / rect.height) * H;
-  const m = Math.round(20 * S) + 2;                              // vzorek musí být celý ve snímku
-  return { x: Math.max(m, Math.min(W - 1 - m, x)), y: Math.max(m, Math.min(H - 1 - m, y)) };
+  return clampPivotCoords(x, y);
+}
+// Přepočet kliku v oříznutém/posunutém náhledu zpět na skutečný pixel referenční Fotky 2
+function getDisplayedClickRefCoords(clientX, clientY) {
+  const rect = mainCanvas.getBoundingClientRect();
+  const fx = (clientX - rect.left) / rect.width, fy = (clientY - rect.top) / rect.height;
+  let u, v;
+  if (state.autoCrop && state.safeBlueBox && state.safeBlueBox.w > 1) {
+    const bb = state.safeBlueBox;
+    u = bb.x + fx * bb.w; v = bb.y + fy * bb.h;
+  } else {
+    u = fx * W; v = fy * H;
+  }
+  const shRef = state.finalShifts[REF_CAM] || { dx: 0, dy: 0 };
+  const inv = inverseWarpPoint(u - shRef.dx, v - shRef.dy, REF_CAM);
+  return clampPivotCoords(inv.x - 0.5, inv.y - 0.5);
 }
 function showLoupeAt(clientX, clientY) {
   if (!state.rawFrames[REF_CAM]) return;
@@ -498,18 +550,27 @@ function showLoupeAt(clientX, clientY) {
   loupeCtx.drawImage(state.rawFrames[REF_CAM], pos.x - src / 2, pos.y - src / 2, src, src, 0, 0, 144, 144);
   state.pivotPoint = { x: pos.x, y: pos.y }; updatePivotMarker();
 }
-function endDrag() { ui.dragging = false; loupeContainer.classList.add('hidden'); }
+function endDrag() { ui.dragging = false; ui.dragMoved = false; loupeContainer.classList.add('hidden'); }
 mainCanvas.addEventListener('pointerdown', (e) => {
   if (!state.rawFrames.length) return;
-  state.mode = 'pivot'; ui.dragging = true; updatePivotButtons();
+  ui.dragging = true; ui.dragMoved = false; ui.downX = e.clientX; ui.downY = e.clientY;
+  ui.clickRefPos = getDisplayedClickRefCoords(e.clientX, e.clientY);
   try { mainCanvas.setPointerCapture(e.pointerId); } catch (err) { /* nic */ }
-  showLoupeAt(e.clientX, e.clientY);
 });
-mainCanvas.addEventListener('pointermove', (e) => { if (ui.dragging) showLoupeAt(e.clientX, e.clientY); });
+mainCanvas.addEventListener('pointermove', (e) => {
+  if (!ui.dragging) return;
+  if (!ui.dragMoved && Math.hypot(e.clientX - ui.downX, e.clientY - ui.downY) >= 6) {
+    ui.dragMoved = true;
+    state.mode = 'pivot';
+    updatePivotButtons();
+  }
+  if (ui.dragMoved) showLoupeAt(e.clientX, e.clientY);
+});
 mainCanvas.addEventListener('pointerup', (e) => {
   if (!ui.dragging) return;
+  const moved = ui.dragMoved;
+  const pos = moved ? getCanvasCoords(e.clientX, e.clientY) : ui.clickRefPos;
   endDrag();
-  const pos = getCanvasCoords(e.clientX, e.clientY);
   state.mode = 'play'; state.pivotMode = 'manual'; ui.lastShownFrame = -1;
   findRedPointAcross4Frames(pos.x, pos.y);
   pivotMarker.classList.remove('pulse'); void pivotMarker.offsetWidth; pivotMarker.classList.add('pulse');
@@ -528,11 +589,12 @@ $('inputCustomPhotos').addEventListener('change', async (e) => {
   if (all.length < 4) { toast(t('errNeed4'), true); return; }
   if (!(await confirmRoomInGallery())) return;
   try {
-    const canvases = await blobsToCanvases(all.slice(0, 4));
+    const rawCanvases = await blobsToCanvases(all.slice(0, 4));
+    const ordered = typeof autoOrderCanvases === 'function' ? autoOrderCanvases(rawCanvases) : { canvases: rawCanvases, reordered: false };
     if (all.length > 4) toast(t('toastUsedFirst4', { n: all.length }));
-    await addSeriesFromCanvases(canvases, { src: 'upload', handheld: true });
+    await addSeriesFromCanvases(ordered.canvases, { src: 'upload', handheld: true });
     showScreen('studio');
-    toast(t('toastPickPivot'));
+    toast(ordered.reordered ? t('toastReordered') : t('toastPickPivot'));
   } catch (err) { toast(t('errDecode', { msg: err.message }), true); }
 });
 // Testovací série v Dev panelu: scéna ze selectu (studio / pokoj / ulice = scenes.js, "classic" = stará neonová ukázka), volitelně simulace levných
